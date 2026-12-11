@@ -1391,6 +1391,15 @@ impl<S: CaptureSource + 'static> State<S> {
     }
 
     fn on_copy_fail(&mut self, qhandle: &QueueHandle<Self>) {
+        if let EncConstructionStage::EverythingButFormat { output, .. } = &self.enc {
+            error!(
+                "the compositor stopped capturing output {} before sending any capture formats",
+                output.name
+            );
+            self.errored = true;
+            return;
+        }
+
         let CompleteState {
             output_went_away,
             output,
@@ -1524,6 +1533,14 @@ impl<S: CaptureSource + 'static> State<S> {
                     Err(e) => {
                         error!("failed to create encoder(s): {e:?}");
                         self.errored = true;
+                        // put the state back, events already queued (like the frame
+                        // allocation) are still dispatched before the main loop exits
+                        self.enc = EncConstructionStage::EverythingButFormat {
+                            output,
+                            roi,
+                            cap,
+                            history_already_triggered,
+                        };
                         return;
                     }
                 };
@@ -1802,10 +1819,11 @@ impl EncState {
         };
 
         let mut octx = if let Some(muxer) = &args.ffmpeg_muxer {
-            ffmpeg_next::format::output_as_with(&args.filename, muxer, muxer_options).unwrap()
+            ffmpeg_next::format::output_as_with(&args.filename, muxer, muxer_options)
         } else {
-            ffmpeg_next::format::output_with(&args.filename, muxer_options).unwrap()
-        };
+            ffmpeg_next::format::output_with(&args.filename, muxer_options)
+        }
+        .with_context(|| format!("failed to open output file {}", args.filename))?;
 
         let encoder = get_encoder(args, &octx.format())?;
 
