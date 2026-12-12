@@ -129,7 +129,7 @@ impl AvHwDevCtx {
             let sts = if self.fmt == Pixel::VULKAN {
                 #[cfg(feature = "experimental-vulkan")]
                 {
-                    use std::mem;
+                    use std::{ffi::c_char, mem};
 
                     use ash::vk;
                     use ffmpeg::ffi::{
@@ -144,12 +144,12 @@ impl AvHwDevCtx {
                             get_instance_proc_addr: mem::transmute::<
                                 unsafe extern "C" fn(
                                     *mut ffmpeg_sys_next::VkInstance_T,
-                                    *const i8,
+                                    *const c_char,
                                 )
                                     -> std::option::Option<unsafe extern "C" fn()>,
                                 unsafe extern "system" fn(
                                     ash::vk::Instance,
-                                    *const i8,
+                                    *const c_char,
                                 )
                                     -> std::option::Option<
                                     unsafe extern "system" fn(),

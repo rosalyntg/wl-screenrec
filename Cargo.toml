@@ -2,7 +2,6 @@
 name = "wl-screenrec"
 description = "High performance screen/audio recorder for wlroots"
 license-file = "LICENSE"
-homepage = "https://github.com/russelltg/wl-screenrec"
 repository = "https://github.com/russelltg/wl-screenrec"
 version = "0.3.2"
 edition = "2024"
@@ -48,7 +47,7 @@ signal-hook-mio = { version = "0.3.0", features = ["support-v1_0"] }
 # ffmpeg-sys-next = { path = "../rust-ffmpeg-sys" }
 
 [dev-dependencies]
-nix = { version = "0.31.2", default-features = false, features = [
+nix = { version = "0.32.0", default-features = false, features = [
     "signal",
     "process",
 ] }
