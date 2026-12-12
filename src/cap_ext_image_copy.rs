@@ -83,8 +83,10 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for State<CapExtImageCopy> {
             ext_image_copy_capture_session_v1::Event::DmabufFormat { format, modifiers } => {
                 assert!(modifiers.len() % 8 == 0);
                 let modifiers = modifiers
-                    .chunks_exact(8)
-                    .map(|b| DrmModifier(u64::from_ne_bytes(b.try_into().unwrap())))
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|b| DrmModifier(u64::from_ne_bytes(*b)))
                     .collect();
 
                 if let Ok(fourcc) = DrmFourcc::try_from(format) {
