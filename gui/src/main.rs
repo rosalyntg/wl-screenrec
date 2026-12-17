@@ -23,8 +23,8 @@ use std::{
 };
 
 use gpui::{
-    App, AppContext, Bounds, Entity, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions,
-    px, size,
+    App, AppContext, Bounds, Entity, QuitMode, TitlebarOptions, WindowBounds, WindowHandle,
+    WindowOptions, px, size,
 };
 use gpui_platform::application;
 
@@ -189,7 +189,8 @@ fn open_or_focus_window(
     tray: &Arc<TrayHandle>,
     quit_requested: &Arc<AtomicBool>,
 ) {
-    if let Some(handle) = *active_window.borrow() {
+    let existing = *active_window.borrow();
+    if let Some(handle) = existing {
         let ok = handle
             .update(cx, |view, window, cx| {
                 window.activate_window();
@@ -268,8 +269,14 @@ fn open_or_focus_window(
     .detach();
 }
 
-fn hide_window(cx: &mut App, active_window: &Rc<RefCell<Option<WindowHandle<StudioView>>>>) {
-    if let Some(handle) = *active_window.borrow() {
+fn hide_window(
+    cx: &mut App,
+    active_window: &Rc<RefCell<Option<WindowHandle<StudioView>>>>,
+    hide_requested: &Arc<AtomicBool>,
+) {
+    let existing = *active_window.borrow();
+    if let Some(handle) = existing {
+        hide_requested.store(true, Ordering::Relaxed);
         let _ = handle.update(cx, |_, window, _| {
             window.remove_window();
         });
@@ -282,9 +289,16 @@ fn perform_clean_quit(
     active_window: &Rc<RefCell<Option<WindowHandle<StudioView>>>>,
     tray: &Arc<TrayHandle>,
     quit_requested: &Arc<AtomicBool>,
+    hide_requested: &Arc<AtomicBool>,
 ) {
     quit_requested.store(true, Ordering::Relaxed);
-    hide_window(cx, active_window);
+    hide_requested.store(false, Ordering::Relaxed);
+    let existing = *active_window.borrow();
+    if let Some(handle) = existing {
+        let _ = handle.update(cx, |_, window, _| {
+            window.remove_window();
+        });
+    }
     studio.update(cx, |view, _| {
         view.graceful_shutdown();
     });
@@ -307,9 +321,12 @@ fn main() {
 
     std::thread::spawn(register_desktop_logo);
 
-    application().run(move |cx: &mut App| {
+    application()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx: &mut App| {
         let tray = Arc::new(TrayHandle::start(cmd_tx.clone()));
         let quit_requested = Arc::new(AtomicBool::new(false));
+        let hide_requested = Arc::new(AtomicBool::new(false));
         let studio = cx.new(|cx| StudioView::new(cx, Arc::clone(&tray), cmd_tx.clone()));
         let active_window: Rc<RefCell<Option<WindowHandle<StudioView>>>> =
             Rc::new(RefCell::new(None));
@@ -319,9 +336,11 @@ fn main() {
             let active_closed = Rc::clone(&active_window);
             let tray_closed = Arc::clone(&tray);
             let quit_closed = Arc::clone(&quit_requested);
+            let hide_closed = Arc::clone(&hide_requested);
             cx.on_window_closed(move |cx, _| {
                 if cx.windows().is_empty() {
                     *active_closed.borrow_mut() = None;
+                    let explicit_hide = hide_closed.swap(false, Ordering::Relaxed);
                     let (close_to_tray, active_capture) = {
                         let view = studio_closed.read(cx);
                         (
@@ -329,12 +348,13 @@ fn main() {
                             view.process.is_running() || view.countdown_remaining.is_some(),
                         )
                     };
-                    let keep_in_tray = should_keep_running_on_close(
-                        close_to_tray,
-                        tray_closed.is_registered(),
-                        active_capture,
-                        quit_closed.load(Ordering::Relaxed),
-                    );
+                    let keep_in_tray = (explicit_hide && !quit_closed.load(Ordering::Relaxed))
+                        || should_keep_running_on_close(
+                            close_to_tray,
+                            tray_closed.is_registered(),
+                            active_capture,
+                            quit_closed.load(Ordering::Relaxed),
+                        );
                     studio_closed.update(cx, |view, cx| {
                         view.detach_window(cx);
                     });
@@ -375,6 +395,7 @@ fn main() {
         let active_pump = Rc::clone(&active_window);
         let tray_pump = Arc::clone(&tray);
         let quit_pump = Arc::clone(&quit_requested);
+        let hide_pump = Arc::clone(&hide_requested);
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor()
@@ -401,11 +422,11 @@ fn main() {
                                     );
                                 }
                                 AppCommand::HideWindow => {
-                                    hide_window(cx, &active_pump);
+                                    hide_window(cx, &active_pump, &hide_pump);
                                 }
                                 AppCommand::ToggleWindow => {
                                     if active_pump.borrow().is_some() {
-                                        hide_window(cx, &active_pump);
+                                        hide_window(cx, &active_pump, &hide_pump);
                                     } else {
                                         open_or_focus_window(
                                             cx,
@@ -470,6 +491,7 @@ fn main() {
                                         &active_pump,
                                         &tray_pump,
                                         &quit_pump,
+                                        &hide_pump,
                                     );
                                     return true;
                                 }
