@@ -182,7 +182,7 @@ jobs:
         run: |
           RPM_VERSION="${PKG_VERSION//-/\~}"
           RPM_TOP="$HOME/rpmbuild"
-          mkdir -p "$RPM_TOP/SOURCES" "$RPM_TOP/SPECS" dist
+          mkdir -p "$RPM_TOP/BUILD" "$RPM_TOP/BUILDROOT" "$RPM_TOP/RPMS" "$RPM_TOP/SOURCES" "$RPM_TOP/SPECS" "$RPM_TOP/SRPMS" dist
           cp target/release/wl-screenrec target/release/wl-screenrec-gui "$RPM_TOP/SOURCES/"
           cp gui/assets/wl-screenrec-gui.desktop gui/assets/wl-screenrec-gui.png LICENSE "$RPM_TOP/SOURCES/"
           cp gui/assets/hicolor/128x128/apps/wl-screenrec-gui.png "$RPM_TOP/SOURCES/icon-128.png"
@@ -192,7 +192,7 @@ jobs:
           target/release/wl-screenrec --generate-completions zsh > "$RPM_TOP/SOURCES/_wl-screenrec"
           target/release/wl-screenrec --generate-completions fish > "$RPM_TOP/SOURCES/wl-screenrec.fish"
           cp packaging/rpm/wl-screenrec.spec "$RPM_TOP/SPECS/"
-          rpmbuild -bb --define "_pkg_version ${RPM_VERSION}" "$RPM_TOP/SPECS/wl-screenrec.spec"
+          rpmbuild -bb --define "_topdir ${RPM_TOP}" --define "_pkg_version ${RPM_VERSION}" "$RPM_TOP/SPECS/wl-screenrec.spec"
           for f in "$RPM_TOP"/RPMS/*/*.rpm; do
             base="$(basename "$f" .rpm)"
             cp "$f" "dist/${base}.fedora.rpm"
@@ -213,11 +213,14 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: opensuse/tumbleweed
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     steps:
       - name: Install build dependencies
         run: |
-          zypper --non-interactive refresh
-          zypper --non-interactive install -y \
+          set -euo pipefail
+          zypper --non-interactive --gpg-auto-import-keys refresh
+          zypper --non-interactive install --auto-agree-with-licenses -y \
             gcc gcc-c++ clang clang-devel pkg-config rpm-build git curl \
             ca-certificates ca-certificates-mozilla file \
             tar gzip findutils which binutils \
@@ -226,18 +229,34 @@ jobs:
             libdrm-devel libxkbcommon-devel libxkbcommon-x11-devel \
             libxcb-devel wayland-devel fontconfig-devel freetype2-devel \
             vulkan-headers vulkan-devel
+          git --version
+          tar --version
+          rpmbuild --version
+          pkg-config --modversion libavcodec libavformat libavutil libavfilter libavdevice libswscale
 
       - name: Install Rust stable
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --default-toolchain stable
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+          sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain stable
+          rm -f /tmp/rustup-init.sh
+          {
+            echo "$HOME/.cargo/bin"
+            echo "/usr/local/sbin"
+            echo "/usr/local/bin"
+            echo "/usr/sbin"
+            echo "/usr/bin"
+            echo "/sbin"
+            echo "/bin"
+          } >> "$GITHUB_PATH"
           "$HOME/.cargo/bin/rustc" --version
+          "$HOME/.cargo/bin/cargo" --version
 
       - uses: actions/checkout@v4
 
       - name: Build & test workspace
         run: |
+          set -euo pipefail
           cargo test --locked -p wl-screenrec-gui
           cargo build --release --locked --workspace
 
@@ -245,9 +264,11 @@ jobs:
         env:
           PKG_VERSION: ${{ needs.resolve-version.outputs.version }}
         run: |
+          set -euo pipefail
+          shopt -s nullglob
           RPM_VERSION="${PKG_VERSION//-/\~}"
           RPM_TOP="$HOME/rpmbuild"
-          mkdir -p "$RPM_TOP/SOURCES" "$RPM_TOP/SPECS" dist
+          mkdir -p "$RPM_TOP/BUILD" "$RPM_TOP/BUILDROOT" "$RPM_TOP/RPMS" "$RPM_TOP/SOURCES" "$RPM_TOP/SPECS" "$RPM_TOP/SRPMS" dist
           cp target/release/wl-screenrec target/release/wl-screenrec-gui "$RPM_TOP/SOURCES/"
           cp gui/assets/wl-screenrec-gui.desktop gui/assets/wl-screenrec-gui.png LICENSE "$RPM_TOP/SOURCES/"
           cp gui/assets/hicolor/128x128/apps/wl-screenrec-gui.png "$RPM_TOP/SOURCES/icon-128.png"
@@ -257,11 +278,12 @@ jobs:
           target/release/wl-screenrec --generate-completions zsh > "$RPM_TOP/SOURCES/_wl-screenrec"
           target/release/wl-screenrec --generate-completions fish > "$RPM_TOP/SOURCES/wl-screenrec.fish"
           cp packaging/rpm/wl-screenrec.spec "$RPM_TOP/SPECS/"
-          rpmbuild -bb --define "_pkg_version ${RPM_VERSION}" "$RPM_TOP/SPECS/wl-screenrec.spec"
+          rpmbuild -bb --define "_topdir ${RPM_TOP}" --define "_pkg_version ${RPM_VERSION}" "$RPM_TOP/SPECS/wl-screenrec.spec"
           for f in "$RPM_TOP"/RPMS/*/*.rpm; do
             base="$(basename "$f" .rpm)"
             cp "$f" "dist/${base}.opensuse-tumbleweed.rpm"
           done
+          ls -lh dist/*.opensuse-tumbleweed.rpm
           for pkg in dist/*.rpm; do
             rpm -qip "$pkg"
             rpm -qlp "$pkg"
