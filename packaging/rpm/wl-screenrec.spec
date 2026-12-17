@@ -1,4 +1,5 @@
 %global debug_package %{nil}
+%{!?_pkg_version: %global _pkg_version 0.1.0}
 
 Name:           wl-screenrec
 Version:        %{_pkg_version}

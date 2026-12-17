@@ -75,7 +75,7 @@ fi
 EXTRA_DEPS=()
 for dep in libwayland-client0 libvulkan1 libfontconfig1 slurp ffmpeg pulseaudio-utils libnotify-bin xdg-utils; do
   case ", ${SHLIB_DEPS}," in
-    *", ${dep}"*) ;;
+    *", ${dep},"*|*", ${dep} ("*) ;;
     *) EXTRA_DEPS+=("$dep") ;;
   esac
 done

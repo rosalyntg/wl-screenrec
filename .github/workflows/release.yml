@@ -73,7 +73,7 @@ jobs:
           cp packaging/arch/PKGBUILD /tmp/archpkg/PKGBUILD
           sed -i "s/^pkgver=.*/pkgver=${PKG_VERSION//-/_}/" /tmp/archpkg/PKGBUILD
           chown -R builder:builder /tmp/archpkg
-          su - builder -c "cd /tmp/archpkg && WL_SCREENREC_SRC=/tmp/archpkg/src-stage WL_SCREENREC_PREBUILT=1 makepkg --noconfirm --nodeps"
+          su - builder -c "cd /tmp/archpkg && PKGEXT='.pkg.tar.zst' WL_SCREENREC_SRC=/tmp/archpkg/src-stage WL_SCREENREC_PREBUILT=1 makepkg --noconfirm --nodeps"
           cp /tmp/archpkg/*.pkg.tar.zst dist/
           ls -lh dist/
           for pkg in dist/*.pkg.tar.zst; do
@@ -120,6 +120,7 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
             | sh -s -- -y --profile minimal --default-toolchain stable
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustc" --version
 
       - uses: actions/checkout@v4
 
@@ -155,8 +156,8 @@ jobs:
       - name: Install build dependencies
         run: |
           dnf install -y \
-            gcc gcc-c++ clang clang-devel pkgconf-pkg-config rpm-build git curl \
-            tar gzip findutils binutils \
+            gcc gcc-c++ clang clang-devel pkgconf-pkg-config rpm-build git \
+            tar gzip findutils binutils file elfutils \
             ffmpeg-free-devel libdrm-devel libxkbcommon-devel libxkbcommon-x11-devel \
             libxcb-devel wayland-devel fontconfig-devel freetype-devel \
             vulkan-headers vulkan-loader-devel
@@ -166,6 +167,7 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
             | sh -s -- -y --profile minimal --default-toolchain stable
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustc" --version
 
       - uses: actions/checkout@v4
 
@@ -217,6 +219,7 @@ jobs:
           zypper --non-interactive refresh
           zypper --non-interactive install -y \
             gcc gcc-c++ clang clang-devel pkg-config rpm-build git curl \
+            ca-certificates ca-certificates-mozilla file \
             tar gzip findutils which binutils \
             'pkgconfig(libavcodec)' 'pkgconfig(libavformat)' 'pkgconfig(libavutil)' \
             'pkgconfig(libavfilter)' 'pkgconfig(libavdevice)' 'pkgconfig(libswscale)' \
@@ -229,6 +232,7 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
             | sh -s -- -y --profile minimal --default-toolchain stable
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustc" --version
 
       - uses: actions/checkout@v4
 
@@ -351,7 +355,7 @@ jobs:
           cd release-assets
           ls -lh
           ls *.pkg.tar.zst *_debian-trixie.deb *_ubuntu-24.04.deb *.fedora.rpm *.opensuse-tumbleweed.rpm *-linux-x86_64.tar.gz
-          sha256sum * > SHA256SUMS.txt
+          sha256sum *.pkg.tar.zst *.deb *.rpm *.tar.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v4
