@@ -3,12 +3,13 @@ name: Deploy Website to GitHub Pages
 on:
   push:
     branches: [main]
-    paths:
-      - "website/**"
-      - ".github/workflows/deploy-pages.yml"
+  release:
+    types: [published, edited]
   workflow_run:
-    workflows: ["Sync Website GitHub Data"]
+    workflows: ["Release Multi-Distro Packages"]
     types: [completed]
+  schedule:
+    - cron: "0 4 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -22,7 +23,7 @@ concurrency:
 
 jobs:
   deploy:
-    name: Deploy website/ to GitHub Pages
+    name: Build & deploy website/ to GitHub Pages
     if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     environment:
       name: github-pages
@@ -30,6 +31,111 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Sync latest release & contributors into Pages build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORK_REPO: ${{ github.repository }}
+          UPSTREAM_REPO: rosalyntg/wl-screenrec
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+
+          token = os.environ["GH_TOKEN"]
+          fork_repo = os.environ["FORK_REPO"]
+          upstream_repo = os.environ["UPSTREAM_REPO"]
+
+          def gh_get(url):
+              req = urllib.request.Request(
+                  url,
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": f"Bearer {token}",
+                      "User-Agent": "wl-screenrec-pages-sync",
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          def format_size(n):
+              if not isinstance(n, (int, float)) or n <= 0:
+                  return ""
+              mb = n / (1024 * 1024)
+              return f"{mb:.1f} MB" if mb >= 1 else f"{round(n / 1024)} KB"
+
+          release_obj = None
+          for ep in [
+              f"https://api.github.com/repos/{fork_repo}/releases/latest",
+              f"https://api.github.com/repos/{fork_repo}/releases?per_page=1",
+          ]:
+              try:
+                  res = gh_get(ep)
+                  release_obj = res[0] if isinstance(res, list) and res else (res if isinstance(res, dict) else None)
+                  if release_obj:
+                      break
+              except urllib.error.HTTPError:
+                  continue
+
+          release_out = None
+          if release_obj:
+              assets = []
+              for a in release_obj.get("assets", []):
+                  entry = {
+                      "name": a["name"],
+                      "browser_download_url": a["browser_download_url"],
+                  }
+                  if a.get("size"):
+                      entry["size"] = a["size"]
+                      entry["size_label"] = format_size(a["size"])
+                  assets.append(entry)
+              release_out = {
+                  "tag_name": release_obj.get("tag_name") or release_obj.get("name") or "",
+                  "published_at": release_obj.get("published_at") or "",
+                  "html_url": release_obj.get("html_url") or f"https://github.com/{fork_repo}/releases",
+                  "assets": assets,
+              }
+
+          merged = {}
+          for repo in (fork_repo, upstream_repo):
+              try:
+                  items = gh_get(f"https://api.github.com/repos/{repo}/contributors?per_page=100")
+              except Exception:
+                  continue
+              if not isinstance(items, list):
+                  continue
+              for item in items:
+                  login = item.get("login")
+                  if not login or item.get("type") == "Bot":
+                      continue
+                  key = login.lower()
+                  count = int(item.get("contributions") or 0)
+                  existing = merged.get(key)
+                  if not existing or count > existing["contributions"]:
+                      merged[key] = {
+                          "login": login,
+                          "contributions": count,
+                          "avatar_url": item.get("avatar_url") or f"https://github.com/{login}.png?size=96",
+                          "html_url": item.get("html_url") or f"https://github.com/{login}",
+                      }
+
+          contributors_out = sorted(merged.values(), key=lambda x: (-x["contributions"], x["login"].lower()))
+
+          if not release_out and not contributors_out:
+              print("No live data returned; keeping committed website/data/github-sync.js fallback.")
+              raise SystemExit(0)
+
+          payload = {
+              "release": release_out,
+              "contributors": contributors_out,
+          }
+          header = (
+              "// Generated at GitHub Pages build time by .github/workflows/deploy-pages.yml.\n"
+              "// Served statically so visitors never hit GitHub's 60 req/hr unauthenticated API limit.\n"
+          )
+          with open("website/data/github-sync.js", "w", encoding="utf-8") as f:
+              f.write(header + "window.WL_SCREENREC_DATA = " + json.dumps(payload, indent=2) + ";\n")
+          print(f"Synced Pages data: release={release_out['tag_name'] if release_out else None}, contributors={len(contributors_out)}")
+          PY
 
       - uses: actions/configure-pages@v5
 
