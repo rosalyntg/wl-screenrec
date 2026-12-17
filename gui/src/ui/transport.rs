@@ -16,7 +16,6 @@ use crate::{
     },
 };
 
-/// Floating Material 3 bottom transport bar with pre-flight readiness pills, countdown support, and live telemetry.
 pub fn render_transport_bar(view: &StudioView, cx: &mut Context<StudioView>) -> impl IntoElement {
     let t = view.theme();
     let cfg = &view.store.current;
@@ -126,7 +125,6 @@ pub fn render_transport_bar(view: &StudioView, cx: &mut Context<StudioView>) -> 
         );
     }
 
-    // Pre-flight readiness pills when Idle so you never record muted or forget camera is active
     if !is_running && !is_counting {
         let (aud_icon, aud_col) = match cfg.audio_mode {
             AudioCaptureMode::Muted => (Icon::VolumeOff, t.on_surface_muted),

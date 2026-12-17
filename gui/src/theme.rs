@@ -33,7 +33,6 @@ impl ThemeMode {
     }
 }
 
-/// Curated 12-swatch Material Design 3 accent palette (plus full continuous spectrum & custom hex).
 pub const ACCENT_SWATCHES: &[(&str, &str)] = &[
     ("Blue", "#1A73E8"),
     ("Sky", "#0288D1"),
@@ -143,11 +142,8 @@ pub struct AppearanceSettings {
     pub scale: UiScale,
     pub density: UiDensity,
     pub preview_fps: PreviewFps,
-    /// Optional pre-recording countdown in seconds (0, 3, or 5).
     pub countdown_secs: u8,
-    /// Optional automatic recording stop timer in minutes (0 = disabled).
     pub auto_stop_minutes: u32,
-    /// Send desktop notifications (notify-send) on recording start, save, and replay flush.
     #[serde(default = "default_true")]
     pub desktop_notifications: bool,
 }
@@ -167,34 +163,28 @@ impl Default for AppearanceSettings {
     }
 }
 
-/// Complete Material Design 3 token system supporting OLED Black, Dark, and Light themes
-/// plus any custom accent color from the palette/spectrum with guaranteed WCAG AA contrast.
 #[derive(Debug, Clone, Copy)]
 pub struct OledM3 {
     pub is_light: bool,
     pub scale: f32,
     pub compact: bool,
 
-    // Canvas & M3 tonal elevation steps
     pub bg_oled: Rgba,
     pub surface_low: Rgba,
     pub surface_card: Rgba,
     pub surface_high: Rgba,
     pub surface_hover: Rgba,
-    /// Video viewport stage background (always dark so screen/cam video keeps crisp contrast)
+    /// Always dark so screen and camera previews keep contrast in light mode.
     pub stage_bg: Rgba,
     pub overlay_scrim: Rgba,
 
-    // Text hierarchy
     pub on_surface: Rgba,
     pub on_surface_variant: Rgba,
     pub on_surface_muted: Rgba,
 
-    // Outlines & structural hairlines
     pub outline: Rgba,
     pub outline_subtle: Rgba,
 
-    // Dynamically derived WCAG-AA accent palette
     pub primary: Rgba,
     pub primary_hover: Rgba,
     pub primary_active: Rgba,
@@ -203,7 +193,6 @@ pub struct OledM3 {
     pub primary_container_hover: Rgba,
     pub on_primary_container: Rgba,
 
-    // Semantic states: Record / Error, Replay / Warning, Active / Ready
     pub record: Rgba,
     pub record_hover: Rgba,
     pub on_record: Rgba,
@@ -221,7 +210,6 @@ pub struct OledM3 {
     pub on_green_container: Rgba,
 }
 
-/// Parses `#RRGGBB` or `RRGGBB` into `(r, g, b)` u8 channels.
 pub fn parse_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
     let clean = hex.trim().trim_start_matches('#');
     if clean.len() != 6 {
@@ -327,8 +315,7 @@ fn tuple_to_rgba((r, g, b): (u8, u8, u8)) -> Rgba {
     rgb(((r as u32) << 16) | ((g as u32) << 8) | (b as u32))
 }
 
-/// Generates a full Material Design 3 accent tonal ramp from ANY seed RGB color,
-/// automatically guaranteeing WCAG AA contrast (>= 4.7:1) on both Light and Dark/OLED surfaces.
+/// Derives accent tokens from any seed RGB with WCAG AA contrast (>= 4.7:1).
 pub fn derive_accent_tokens(
     seed: (u8, u8, u8),
     is_light: bool,
@@ -342,7 +329,6 @@ pub fn derive_accent_tokens(
     };
 
     if !is_light {
-        // Dark & OLED Black: high-luminance pastel primary + deep dark ink
         let on_primary = hsl_to_rgb(h, (sat * 0.85).min(0.75), 0.13);
         let mut p_l = 0.78f32;
         let mut primary = hsl_to_rgb(h, (sat * 0.90).min(0.84), p_l);
@@ -377,7 +363,6 @@ pub fn derive_accent_tokens(
             tuple_to_rgba(on_container),
         )
     } else {
-        // Light mode: rich saturated primary verified >= 4.75:1 against pure white #FFFFFF
         let on_primary = (255u8, 255u8, 255u8);
         let mut p_l = 0.44f32;
         let mut primary = hsl_to_rgb(h, sat.clamp(0.04, 0.88), p_l);
@@ -579,8 +564,6 @@ impl OledM3 {
 
 pub const FONT_MONO: &str = "monospace";
 
-/// Generates a crisp, pixel-perfect anti-aliased continuous rainbow pill `RenderImage`
-/// (BGRA8) with smooth SDF-rounded ends so corners never poke through the pill outline.
 pub fn build_hue_spectrum_image(width: u32, height: u32) -> Arc<RenderImage> {
     let w = width.max(64);
     let h = height.max(12);
@@ -592,7 +575,6 @@ pub fn build_hue_spectrum_image(width: u32, height: u32) -> Arc<RenderImage> {
         let dy = (py - r).abs();
         for x in 0..w {
             let px_x = x as f32 + 0.5;
-            // Signed distance to a stadium / pill shape
             let dx = if px_x < r {
                 r - px_x
             } else if px_x > (w as f32 - r) {
@@ -601,7 +583,6 @@ pub fn build_hue_spectrum_image(width: u32, height: u32) -> Arc<RenderImage> {
                 0.0
             };
             let dist = (dx * dx + dy * dy).sqrt() - (r - 0.5);
-            // Smooth 1px anti-aliased edge
             let alpha = (0.5 - dist).clamp(0.0, 1.0);
             let a_u8 = (alpha * 255.0).round() as u8;
             if a_u8 == 0 {
@@ -609,7 +590,7 @@ pub fn build_hue_spectrum_image(width: u32, height: u32) -> Arc<RenderImage> {
             }
             let hue = (x as f32 / (w - 1).max(1) as f32) * 360.0;
             let (rc, gc, bc) = hsl_to_rgb(hue, 0.86, 0.54);
-            // GPUI RenderImage expects premultiplied/straight BGRA8
+            // GPUI RenderImage expects premultiplied BGRA8.
             let off = ((y * w + x) * 4) as usize;
             bgra[off] = ((bc as u16 * a_u8 as u16) / 255) as u8;
             bgra[off + 1] = ((gc as u16 * a_u8 as u16) / 255) as u8;

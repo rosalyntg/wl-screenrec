@@ -9,12 +9,10 @@ use crate::{
     theme::{FONT_MONO, OledM3},
 };
 
-/// Spring physics tuned for crisp Material 3 Expressive motion (snappy, zero wobble).
 pub fn m3_spring() -> SpringConfig {
     SpringConfig::new(360.0, 30.0, 1.0)
 }
 
-/// Material 3 tonal card surface scaled cleanly to UI Scale and Density.
 pub fn m3_card(t: OledM3, title: &'static str, subtitle: Option<&str>, icon: Option<Icon>) -> Div {
     let mut left = div().flex().items_center().gap(t.gap(10.0)).min_w_0();
     if let Some(ic) = icon {
@@ -65,7 +63,6 @@ pub fn m3_card(t: OledM3, title: &'static str, subtitle: Option<&str>, icon: Opt
         .child(header)
 }
 
-/// Responsive two-column Material 3 settings row that wraps cleanly on narrow windows.
 pub fn setting_row(
     t: OledM3,
     label: impl Into<String>,
@@ -117,7 +114,6 @@ pub fn setting_row(
         )
 }
 
-/// Material 3 Switch with smooth spring-animated thumb travel and explicit On/Off text.
 pub fn m3_switch(
     t: OledM3,
     id: impl Into<ElementId>,
@@ -198,7 +194,6 @@ pub fn m3_switch(
         )
 }
 
-/// Material 3 Tonal / Filled action button with theme-aware hover and tactile press states.
 pub fn m3_button(
     t: OledM3,
     id: impl Into<ElementId>,
@@ -254,7 +249,6 @@ pub fn m3_button(
     )
 }
 
-/// Material 3 Filter Chip (8px corners, calm outline at rest, accent-preserving hover & active press states).
 pub fn m3_chip(
     t: OledM3,
     id: impl Into<ElementId>,
@@ -315,7 +309,6 @@ pub fn m3_chip(
     )
 }
 
-/// Material 3 Outlined Text Field with 2px primary focus ring, accent caret, and zero text jitter on focus.
 pub fn m3_input(
     t: OledM3,
     id: impl Into<ElementId>,
@@ -374,7 +367,6 @@ pub fn m3_input(
     }
 }
 
-/// Material 3 Tonal Banner for validation errors or warnings.
 pub fn callout_strip(t: OledM3, is_error: bool, message: impl Into<String>) -> AnyElement {
     let (bg, fg, tag) = if is_error {
         (t.record_container, t.on_record_container, "ERROR")
@@ -413,7 +405,6 @@ pub fn callout_strip(t: OledM3, is_error: bool, message: impl Into<String>) -> A
         .into_any_element()
 }
 
-/// Live-state indicator dot (rendered strictly when recording or buffering).
 pub fn status_dot(color: Rgba) -> Div {
     div()
         .flex_shrink_0()
@@ -465,7 +456,6 @@ impl Render for M3Tooltip {
     }
 }
 
-/// Builds a crisp Material Design 3 hover tooltip view for any stateful GPUI element.
 pub fn tip(
     t: OledM3,
     text: impl Into<String>,

@@ -12,8 +12,6 @@ use crate::{
     ui::{NavSection, StudioView, widgets},
 };
 
-/// Material Design 3 vertical Navigation Rail with spring-sliding active stadium indicator
-/// and quick one-click Theme Switcher.
 pub fn render_nav_rail(view: &StudioView, cx: &mut Context<StudioView>) -> impl IntoElement {
     let t = view.theme();
     let rail_w = (72.0 * t.scale).round();

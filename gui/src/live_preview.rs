@@ -45,12 +45,11 @@ pub struct PreviewTarget {
     pub enabled: bool,
     pub output_name: String,
     pub cap_cursor: bool,
-    /// Logical (x, y, w, h) when in Region mode.
+    /// Logical (x, y, w, h) in Region mode.
     pub crop_region: Option<(i32, i32, u32, u32)>,
-    /// When true and crop_region is Some, crops the live feed to the exact recording region.
     pub crop_to_area: bool,
-    /// Capture interval in milliseconds (controlled by Appearance -> Preview Refresh Rate).
     pub interval_ms: u64,
+    pub accent_rgb: (u8, u8, u8),
 }
 
 impl Default for PreviewTarget {
@@ -62,6 +61,7 @@ impl Default for PreviewTarget {
             crop_region: None,
             crop_to_area: true,
             interval_ms: 67,
+            accent_rgb: (0xa8, 0xc7, 0xfa),
         }
     }
 }
@@ -595,18 +595,18 @@ fn preview_loop(
             && let Some(buf) = &state.shm_buf
         {
             let spec = buf.spec;
-            let (crop_x, crop_y, crop_w, crop_h, overlay_box, source_label) =
-                compute_crop(&output, spec.width, spec.height, &target);
+            let plan = compute_crop(&output, spec.width, spec.height, &target);
 
             let (dst_w, dst_h, bgra) = downsample_to_bgra(
                 &buf.mmap,
                 spec,
                 state.y_invert,
-                crop_x,
-                crop_y,
-                crop_w,
-                crop_h,
-                overlay_box,
+                plan.crop_x,
+                plan.crop_y,
+                plan.crop_w,
+                plan.crop_h,
+                plan.overlay_box,
+                target.accent_rgb,
             );
 
             if let Ok(mut slot) = slot_arc.lock() {
@@ -614,7 +614,7 @@ fn preview_loop(
                 slot.width = dst_w;
                 slot.height = dst_h;
                 slot.bgra = bgra;
-                slot.source_label = source_label;
+                slot.source_label = plan.source_label;
                 slot.error = None;
             }
         }
@@ -637,6 +637,7 @@ fn preview_loop(
     Ok(())
 }
 
+#[allow(clippy::mutable_key_type)]
 fn select_output(
     outputs: &HashMap<ObjectId, TrackedOutput>,
     target: &PreviewTarget,
@@ -669,13 +670,21 @@ fn select_output(
     list.first().map(|o| (*o).clone())
 }
 
-/// Returns `(crop_x, crop_y, crop_w, crop_h, optional_overlay_box_in_src_px, source_label)`.
+struct CropPlan {
+    crop_x: u32,
+    crop_y: u32,
+    crop_w: u32,
+    crop_h: u32,
+    overlay_box: Option<(u32, u32, u32, u32)>,
+    source_label: String,
+}
+
 fn compute_crop(
     output: &TrackedOutput,
     buf_w: u32,
     buf_h: u32,
     target: &PreviewTarget,
-) -> (u32, u32, u32, u32, Option<(u32, u32, u32, u32)>, String) {
+) -> CropPlan {
     let out_name = output.name.clone().unwrap_or_else(|| "Display".into());
     if let Some((rx, ry, rw, rh)) = target.crop_region
         && output.logical_w > 0
@@ -697,33 +706,33 @@ fn compute_crop(
             .clamp(1.0, (buf_h - px_y).max(1) as f64) as u32;
 
         if target.crop_to_area {
-            return (
-                px_x,
-                px_y,
-                px_w,
-                px_h,
-                None,
-                format!("Area {rw}x{rh} on {out_name}"),
-            );
+            return CropPlan {
+                crop_x: px_x,
+                crop_y: px_y,
+                crop_w: px_w,
+                crop_h: px_h,
+                overlay_box: None,
+                source_label: format!("Area {rw}x{rh} on {out_name}"),
+            };
         }
-        return (
-            0,
-            0,
-            buf_w,
-            buf_h,
-            Some((px_x, px_y, px_w, px_h)),
-            format!("{out_name} (Area {rw}x{rh})"),
-        );
+        return CropPlan {
+            crop_x: 0,
+            crop_y: 0,
+            crop_w: buf_w,
+            crop_h: buf_h,
+            overlay_box: Some((px_x, px_y, px_w, px_h)),
+            source_label: format!("{out_name} (Area {rw}x{rh})"),
+        };
     }
 
-    (
-        0,
-        0,
-        buf_w,
-        buf_h,
-        None,
-        format!("{out_name} ({buf_w}x{buf_h})"),
-    )
+    CropPlan {
+        crop_x: 0,
+        crop_y: 0,
+        crop_w: buf_w,
+        crop_h: buf_h,
+        overlay_box: None,
+        source_label: format!("{out_name} ({buf_w}x{buf_h})"),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -736,6 +745,7 @@ fn downsample_to_bgra(
     crop_w: u32,
     crop_h: u32,
     overlay_box: Option<(u32, u32, u32, u32)>,
+    accent_rgb: (u8, u8, u8),
 ) -> (u32, u32, Vec<u8>) {
     let scale = (MAX_PREVIEW_W as f64 / crop_w.max(1) as f64)
         .min(MAX_PREVIEW_H as f64 / crop_h.max(1) as f64)
@@ -743,7 +753,6 @@ fn downsample_to_bgra(
     let dst_w = ((crop_w as f64 * scale).round() as u32).max(1);
     let dst_h = ((crop_h as f64 * scale).round() as u32).max(1);
 
-    // Map optional OBS-style region overlay rectangle into destination pixel coordinates
     let dst_box = overlay_box.map(|(bx, by, bw, bh)| {
         let x0 = ((bx as f64 * dst_w as f64) / crop_w.max(1) as f64).round() as u32;
         let y0 = ((by as f64 * dst_h as f64) / crop_h.max(1) as f64).round() as u32;
@@ -784,12 +793,10 @@ fn downsample_to_bgra(
                             || dy < y0 + 2
                             || dy + 2 >= y1);
                     if on_border {
-                        // Crisp Material 3 Primary sky-blue (#A8C7FA) region outline
-                        b = 0xfa;
-                        g = 0xc7;
-                        r = 0xa8;
+                        r = accent_rgb.0;
+                        g = accent_rgb.1;
+                        b = accent_rgb.2;
                     } else if !inside {
-                        // Subtle dimming outside the selected region so capture area stands out
                         b = (b as u16 * 130 / 255) as u8;
                         g = (g as u16 * 130 / 255) as u8;
                         r = (r as u16 * 130 / 255) as u8;
@@ -841,13 +848,12 @@ mod tests {
 
     #[test]
     fn downsample_xrgb_and_xbgr_channel_order() {
-        // 2x2 Xbgr8888 (RGBA in memory): pure red pixel [255, 0, 0, 255] -> GPUI BGRA [0, 0, 255, 255]
         let mut src = vec![0u8; 2 * 2 * 4];
-        for px in src.chunks_exact_mut(4) {
-            px[0] = 250; // R
-            px[1] = 100; // G
-            px[2] = 20; // B
-            px[3] = 0; // X
+        for px in src.as_chunks_mut::<4>().0 {
+            px[0] = 250;
+            px[1] = 100;
+            px[2] = 20;
+            px[3] = 0;
         }
         let spec = ShmSpec {
             format: ShmFormat::Xbgr8888,
@@ -855,29 +861,27 @@ mod tests {
             height: 2,
             stride: 8,
         };
-        let (w, h, out) = downsample_to_bgra(&src, spec, false, 0, 0, 2, 2, None);
+        let (w, h, out) =
+            downsample_to_bgra(&src, spec, false, 0, 0, 2, 2, None, (0xa8, 0xc7, 0xfa));
         assert_eq!((w, h), (2, 2));
         assert_eq!(&out[0..4], &[20, 100, 250, 255]);
 
-        // Xrgb8888 (BGRA in memory): stays [20, 100, 250, 255]
         let spec_xrgb = ShmSpec {
             format: ShmFormat::Xrgb8888,
             width: 2,
             height: 2,
             stride: 8,
         };
-        let (_, _, out2) = downsample_to_bgra(&src, spec_xrgb, false, 0, 0, 2, 2, None);
+        let (_, _, out2) =
+            downsample_to_bgra(&src, spec_xrgb, false, 0, 0, 2, 2, None, (0xa8, 0xc7, 0xfa));
         assert_eq!(&out2[0..4], &[250, 100, 20, 255]);
     }
 
     #[test]
     fn downsample_y_invert_and_overlay_box() {
-        // 4x4 image where top row is blue (255,0,0) and bottom row is green (0,255,0) in Xrgb8888
         let mut src = vec![0u8; 4 * 4 * 4];
         for x in 0..4 {
-            // y = 0: B=255
             src[x * 4] = 255;
-            // y = 3: G=255
             let off = (3 * 4 + x) * 4;
             src[off + 1] = 255;
         }
@@ -887,20 +891,27 @@ mod tests {
             height: 4,
             stride: 16,
         };
-        // With y_invert = true, top output pixel (dy=0) should read from sy=3 (green)
-        let (_, _, out) = downsample_to_bgra(&src, spec, true, 0, 0, 4, 4, None);
+        let (_, _, out) =
+            downsample_to_bgra(&src, spec, true, 0, 0, 4, 4, None, (0xa8, 0xc7, 0xfa));
         assert_eq!(&out[0..4], &[0, 255, 0, 255]);
 
-        // With overlay_box covering (1,1,2,2), pixel (1,1) gets M3 primary border (#A8C7FA -> BGRA fa,c7,a8,ff)
-        let (_, _, out_box) =
-            downsample_to_bgra(&src, spec, false, 0, 0, 4, 4, Some((1, 1, 2, 2)));
-        let border_off = (1 * 4 + 1) * 4;
+        let (_, _, out_box) = downsample_to_bgra(
+            &src,
+            spec,
+            false,
+            0,
+            0,
+            4,
+            4,
+            Some((1, 1, 2, 2)),
+            (0xa8, 0xc7, 0xfa),
+        );
+        let border_off = 5 * 4;
         assert_eq!(&out_box[border_off..border_off + 4], &[0xfa, 0xc7, 0xa8, 0xff]);
     }
 
     #[test]
     fn decode_10bit_xrgb2101010() {
-        // R=1023, G=512, B=0 -> word = (1023 << 20) | (512 << 10) | 0
         let word: u32 = (1023 << 20) | (512 << 10);
         let bytes = word.to_le_bytes();
         let (b, g, r) = decode_pixel_bgr(&bytes, 0, ShmFormat::Xrgb2101010);

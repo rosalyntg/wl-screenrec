@@ -262,7 +262,6 @@ pub struct KeyValue {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RecorderConfig {
-    // Capture
     pub capture_mode: CaptureMode,
     pub output: String,
     pub region_x: String,
@@ -273,7 +272,6 @@ pub struct RecorderConfig {
     pub capture_backend: CaptureBackend,
     pub damage: bool,
 
-    // Video & HW
     pub hw: bool,
     pub codec: VideoCodec,
     pub bitrate_value: String,
@@ -289,12 +287,9 @@ pub struct RecorderConfig {
     pub ffmpeg_encoder_options: Vec<KeyValue>,
     pub experimental_vulkan: bool,
 
-    // Audio
     pub audio: bool,
     pub audio_mode: AudioCaptureMode,
-    /// When true, capture only the selected active applications instead of all desktop audio.
     pub app_audio_filter: bool,
-    /// Multi-selected application names (matched against PipeWire/Pulse sink-inputs).
     pub selected_audio_apps: Vec<String>,
     pub desktop_audio_device: String,
     pub mic_audio_device: String,
@@ -305,19 +300,16 @@ pub struct RecorderConfig {
     pub audio_bitrate_unit: SizeUnit,
     pub ffmpeg_audio_encoder: String,
 
-    // Output & Muxer
-    /// Save folder directory; empty dynamically resolves to the user's XDG Videos directory.
+    /// Empty resolves dynamically to the user's XDG Videos directory.
     pub output_dir: String,
     pub filename: String,
     pub auto_timestamp: bool,
     pub ffmpeg_muxer: String,
     pub ffmpeg_muxer_options: Vec<KeyValue>,
 
-    // History / Replay
     pub history_enabled: bool,
     pub history_seconds: String,
 
-    // Diagnostics & Binary
     pub verbose: u8,
     pub binary_path: String,
 }
@@ -392,7 +384,6 @@ pub struct ValidationIssue {
 }
 
 impl RecorderConfig {
-    /// Resolves the currently targeted display based on capture mode and output/region settings.
     pub fn active_display<'a>(&self, displays: &'a [DisplayInfo]) -> Option<&'a DisplayInfo> {
         if displays.is_empty() {
             return None;
@@ -442,7 +433,6 @@ impl RecorderConfig {
         }
     }
 
-    /// Returns the detected refresh rate (in Hz) of the active display, if probed.
     pub fn active_display_refresh_hz(&self, displays: &[DisplayInfo]) -> Option<f64> {
         let hz = self.active_display(displays)?.refresh_hz;
         if hz.is_finite() && hz > 0.0 {
@@ -452,13 +442,11 @@ impl RecorderConfig {
         }
     }
 
-    /// Returns the rounded integer refresh rate ceiling (in Hz) for the active display.
     pub fn active_display_max_hz(&self, displays: &[DisplayInfo]) -> Option<u32> {
         self.active_display_refresh_hz(displays)
             .map(|hz| hz.round().max(1.0) as u32)
     }
 
-    /// Builds customizable preset FPS stops strictly below the detected display refresh rate.
     pub fn dynamic_fps_stops(max_hz: Option<u32>) -> Vec<u32> {
         let Some(ceiling) = max_hz else {
             return vec![30, 60, 120];
@@ -478,8 +466,6 @@ impl RecorderConfig {
             .collect()
     }
 
-    /// Clamps a configured `max_fps` down to the active display's refresh rate if it exceeds it.
-    /// Returns `Some(max_hz)` when clamping occurred.
     pub fn clamp_max_fps_to_display(&mut self, displays: &[DisplayInfo]) -> Option<u32> {
         let max_hz = self.active_display_max_hz(displays)?;
         let raw_hz = self.active_display_refresh_hz(displays)?;
@@ -511,7 +497,6 @@ impl RecorderConfig {
         }
     }
 
-    /// Estimated megabytes per minute for the configured video bitrate.
     pub fn estimated_mb_per_min(&self) -> Option<String> {
         let val: f64 = self.bitrate_value.trim().parse().ok()?;
         if val <= 0.0 {
@@ -526,7 +511,6 @@ impl RecorderConfig {
         }
     }
 
-    /// Synchronizes `audio` and `audio_device` from the selected 4-mode audio routing.
     pub fn sync_audio_from_mode(&mut self, sources: &[crate::probe::AudioSourceInfo]) {
         match self.audio_mode {
             AudioCaptureMode::Muted => {
@@ -584,7 +568,6 @@ impl RecorderConfig {
         }
     }
 
-    /// Dynamically resolves the configured save folder, defaulting to the user's XDG Videos folder.
     pub fn resolved_output_dir(&self) -> PathBuf {
         let dir = self.output_dir.trim();
         if dir.is_empty() {
@@ -606,7 +589,6 @@ impl RecorderConfig {
             return expanded;
         }
 
-        // Place relative filenames cleanly inside the resolved save folder (XDG Videos by default)
         let base_path = {
             let p = PathBuf::from(&expanded);
             if p.is_absolute() {
@@ -703,7 +685,6 @@ impl RecorderConfig {
             }
         }
 
-        // Bitrate
         match self.bitrate_value.trim().parse::<f64>() {
             Ok(v) if v > 0.0 => {}
             _ => issues.push(ValidationIssue {
@@ -713,7 +694,6 @@ impl RecorderConfig {
             }),
         }
 
-        // Max FPS (capped to active display's detected refresh rate)
         if !self.max_fps.trim().is_empty() {
             match self.max_fps.trim().parse::<f64>() {
                 Ok(v) if v.is_finite() && v > 0.0 => {
@@ -741,7 +721,6 @@ impl RecorderConfig {
             }
         }
 
-        // Encode resolution
         let ew = self.encode_width.trim();
         let eh = self.encode_height.trim();
         if !ew.is_empty() || !eh.is_empty() {
@@ -755,7 +734,6 @@ impl RecorderConfig {
             }
         }
 
-        // Encode pixfmt
         if self.encode_pixfmt.trim().eq_ignore_ascii_case("vaapi") {
             issues.push(ValidationIssue {
                 severity: IssueSeverity::Error,
@@ -764,7 +742,6 @@ impl RecorderConfig {
             });
         }
 
-        // GOP size
         if !self.gop_size.trim().is_empty() {
             match self.gop_size.trim().parse::<u32>() {
                 Ok(v) if v > 0 => {}
@@ -776,7 +753,6 @@ impl RecorderConfig {
             }
         }
 
-        // Audio bitrate
         if self.audio && !self.audio_bitrate_value.trim().is_empty() {
             match self.audio_bitrate_value.trim().parse::<f64>() {
                 Ok(v) if v > 0.0 => {}
@@ -788,7 +764,6 @@ impl RecorderConfig {
             }
         }
 
-        // History
         if self.history_enabled {
             match self.history_seconds.trim().parse::<u64>() {
                 Ok(v) if v > 0 => {}
@@ -800,7 +775,7 @@ impl RecorderConfig {
             }
         }
 
-        // Warnings matching src/main.rs
+        // Warnings mirrored from src/main.rs.
         if !self.ffmpeg_encoder.trim().is_empty() && self.codec != VideoCodec::Auto {
             issues.push(ValidationIssue {
                 severity: IssueSeverity::Warning,
@@ -858,7 +833,6 @@ impl RecorderConfig {
             .any(|i| i.severity == IssueSeverity::Error)
     }
 
-    /// Build exact CLI arguments for `wl-screenrec`.
     pub fn build_cli_args(&self, resolve_timestamp: bool) -> Vec<String> {
         let filename = if resolve_timestamp {
             self.resolved_filename()
@@ -873,7 +847,6 @@ impl RecorderConfig {
         self.build_cli_args_with_filename(filename)
     }
 
-    /// Build exact CLI arguments using a pre-resolved output filename so timestamped paths stay consistent.
     pub fn build_cli_args_with_filename(&self, filename: String) -> Vec<String> {
         let mut args = Vec::new();
 
@@ -1242,10 +1215,12 @@ mod tests {
 
     #[test]
     fn resolved_filename_uses_dynamic_default_videos_dir() {
-        let mut cfg = RecorderConfig::default();
-        cfg.auto_timestamp = false;
-        cfg.output_dir.clear();
-        cfg.filename = "clip.mp4".into();
+        let mut cfg = RecorderConfig {
+            auto_timestamp: false,
+            output_dir: String::new(),
+            filename: "clip.mp4".into(),
+            ..RecorderConfig::default()
+        };
         let expected = default_recordings_dir()
             .join("clip.mp4")
             .to_string_lossy()
@@ -1414,7 +1389,6 @@ mod tests {
             },
         ];
 
-        // Default (empty max_fps) omits -m so wl-screenrec captures full native refresh rate
         let mut cfg = RecorderConfig {
             output: "DP-1".into(),
             ..RecorderConfig::default()
@@ -1435,11 +1409,9 @@ mod tests {
         );
         assert!(!cfg.validate(&displays).iter().any(|i| i.field == "max_fps"));
 
-        // Custom 165 fps on 164.96Hz monitor is valid
         cfg.max_fps = "165".into();
         assert!(!cfg.validate(&displays).iter().any(|i| i.field == "max_fps"));
 
-        // Custom 240 fps on 165Hz monitor is rejected by validation
         cfg.max_fps = "240".into();
         assert!(
             cfg.validate(&displays)
@@ -1447,11 +1419,9 @@ mod tests {
                 .any(|i| i.field == "max_fps" && i.severity == IssueSeverity::Error)
         );
 
-        // Clamping drops 240 -> 165
         assert_eq!(cfg.clamp_max_fps_to_display(&displays), Some(165));
         assert_eq!(cfg.max_fps, "165");
 
-        // Switching to 60Hz monitor clamps 165 -> 60
         cfg.output = "eDP-1".into();
         assert_eq!(cfg.active_display_max_hz(&displays), Some(60));
         assert_eq!(cfg.clamp_max_fps_to_display(&displays), Some(60));

@@ -28,6 +28,9 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.store.current.capture_mode = CaptureMode::Display;
+                this.store
+                    .current
+                    .clamp_max_fps_to_display(&this.probe.displays);
                 this.persist();
                 this.sync_preview_target();
                 cx.notify();
@@ -42,6 +45,9 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.store.current.capture_mode = CaptureMode::Region;
+                this.store
+                    .current
+                    .clamp_max_fps_to_display(&this.probe.displays);
                 this.persist();
                 this.sync_preview_target();
                 cx.notify();
@@ -168,8 +174,10 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
                 div()
                     .id(("disp-item", idx))
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap(px(8.0))
                     .px(t.pad(14.0))
                     .py(t.pad(10.0))
                     .rounded(px(12.0))

@@ -14,7 +14,6 @@ use gpui_platform::application;
 
 use crate::ui::StudioView;
 
-/// Embedded 1024x1024 transparent HD PNG application logo.
 pub const APP_LOGO_PNG: &[u8] = include_bytes!("../assets/wl-screenrec-gui.png");
 const APP_LOGO_512_PNG: &[u8] =
     include_bytes!("../assets/hicolor/512x512/apps/wl-screenrec-gui.png");
@@ -23,7 +22,6 @@ const APP_LOGO_256_PNG: &[u8] =
 const APP_LOGO_128_PNG: &[u8] =
     include_bytes!("../assets/hicolor/128x128/apps/wl-screenrec-gui.png");
 
-/// Returns the user-local path where the transparent HD PNG logo is installed for Wayland/XDG integration.
 pub fn installed_logo_path() -> Option<PathBuf> {
     dirs::data_dir().map(|d| d.join("wl-screenrec-gui").join("wl-screenrec-gui.png"))
 }
@@ -40,8 +38,6 @@ fn write_if_changed(path: &PathBuf, bytes: &[u8]) {
     }
 }
 
-/// Registers the transparent HD PNG logos in XDG hicolor directories and writes a user `.desktop`
-/// entry when running locally (skipping `.desktop` overwrite if installed system-wide in `/usr/bin`).
 fn register_desktop_logo() {
     let Some(data_dir) = dirs::data_dir() else {
         return;
@@ -66,7 +62,7 @@ fn register_desktop_logo() {
         write_if_changed(&icon_path, bytes);
     }
 
-    // If packaged system-wide (/usr/bin + /usr/share/applications), respect the distro desktop entry
+    // Respect system-wide desktop entry when installed in /usr.
     let exe_path = std::env::current_exe().ok();
     let is_system_install = exe_path
         .as_deref()
@@ -143,7 +139,7 @@ fn main() {
         cx.spawn(async move |cx| {
             if let Err(err) = open_task.await {
                 eprintln!("wl-screenrec-gui: failed to open window: {err:#}");
-                let _ = cx.update(|cx| cx.quit());
+                cx.update(|cx| cx.quit());
             }
         })
         .detach();

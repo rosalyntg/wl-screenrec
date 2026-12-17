@@ -123,15 +123,12 @@ impl SystemProbe {
     }
 }
 
-/// Resolves the user's XDG Videos directory dynamically (never hardcoded),
-/// falling back cleanly to `$HOME` or `.` if unavailable.
 pub fn default_recordings_dir() -> PathBuf {
     dirs::video_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Formats a path with a friendly `~` prefix when inside the current user's home directory.
 pub fn abbreviate_home(path: &Path) -> String {
     if let Some(home) = dirs::home_dir()
         && let Ok(rel) = path.strip_prefix(&home)
@@ -144,8 +141,7 @@ pub fn abbreviate_home(path: &Path) -> String {
     path.display().to_string()
 }
 
-/// Queries available free disk space in bytes on the filesystem containing `dir`
-/// (walking up to the nearest existing ancestor if `dir` hasn't been created yet).
+/// Walks up to the nearest existing ancestor if `dir` does not exist yet.
 pub fn free_disk_bytes(dir: &Path) -> Option<u64> {
     let mut probe_dir = dir;
     while !probe_dir.exists() {
@@ -174,7 +170,6 @@ pub fn resolve_wl_screenrec_binary(custom_binary: &str) -> Option<PathBuf> {
         return None;
     }
 
-    // 1. Sibling binary in target/ directory (same dir as current exe)
     if let Ok(mut exe) = std::env::current_exe() {
         exe.pop();
         let sibling = exe.join("wl-screenrec");
@@ -183,7 +178,6 @@ pub fn resolve_wl_screenrec_binary(custom_binary: &str) -> Option<PathBuf> {
         }
     }
 
-    // 2. PATH lookup
     find_in_path("wl-screenrec")
 }
 
@@ -374,7 +368,7 @@ pub fn parse_pactl_sink_inputs(text: &str) -> Vec<ActiveAudioApp> {
         } else {
             format!("App #{id}")
         };
-        // Never list our own loopback/mix streams
+        // Exclude our own loopback and mix streams.
         let lower = app_label.to_ascii_lowercase();
         if lower.contains("wl-screenrec") || lower.contains("wl_screenrec") || lower.contains("loopback") {
             sink.clear();
@@ -448,7 +442,7 @@ pub fn parse_pactl_sink_inputs(text: &str) -> Vec<ActiveAudioApp> {
         &mut cur_media,
         &mut cur_node,
     );
-    grouped.sort_by(|a, b| a.app_name.to_lowercase().cmp(&b.app_name.to_lowercase()));
+    grouped.sort_by_key(|a| a.app_name.to_lowercase());
     grouped
 }
 

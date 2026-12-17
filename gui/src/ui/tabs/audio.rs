@@ -14,7 +14,6 @@ pub fn render_audio_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
     let t = view.theme();
     let cfg = &view.store.current;
 
-    // 1. Crystal-clear 4-mode audio routing selector: Off / Desktop / Mic / Desktop + Mic
     let mut mode_cards = div()
         .w_full()
         .min_w_0()
@@ -113,7 +112,6 @@ pub fn render_audio_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
     )
     .child(mode_cards);
 
-    // 1b. Per-Application Audio Filter (Multi-select active playing apps!)
     let app_filter_card = if matches!(
         cfg.audio_mode,
         AudioCaptureMode::Desktop | AudioCaptureMode::DesktopAndMic
@@ -349,7 +347,6 @@ pub fn render_audio_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
         None
     };
 
-    // 2. Cleanly grouped Desktop (.monitor) and Microphone source pickers
     let desktop_sources: Vec<_> = view
         .probe
         .audio_sources
@@ -688,7 +685,6 @@ pub fn render_audio_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
     )
     .child(devices_body);
 
-    // 3. Encoding & Backend options (100% of backend audio CLI flags preserved)
     let mut codec_chips = div().flex().flex_wrap().items_center().gap(px(6.0));
     for (idx, &codec) in AudioCodec::ALL.iter().enumerate() {
         codec_chips = codec_chips.child(
@@ -744,7 +740,8 @@ pub fn render_audio_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
         .child(unit_chips)
         .child(
             div()
-                .w(px(78.0))
+                .min_w(t.s(84.0))
+                .whitespace_nowrap()
                 .text_xs()
                 .font_family(FONT_MONO)
                 .text_color(t.on_surface_variant)

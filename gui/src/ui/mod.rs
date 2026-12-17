@@ -34,7 +34,9 @@ use crate::{
         LogLevel, PollEvent, ProcessController, RecordingState, format_bytes, open_with_xdg,
         send_desktop_notification,
     },
-    theme::{FONT_MONO, OledM3, build_hue_spectrum_image, format_hex_rgb, hsl_to_rgb},
+    theme::{
+        FONT_MONO, OledM3, build_hue_spectrum_image, format_hex_rgb, hsl_to_rgb, parse_hex_rgb,
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,11 +180,9 @@ pub struct StudioView {
     pub status_notice: Option<String>,
     pub runtime_error: Option<String>,
 
-    // Responsive window viewport dimensions
     pub viewport_w: f32,
     pub viewport_h: f32,
 
-    // Live Wayland video preview state
     pub preview_enabled: bool,
     pub preview_crop_to_area: bool,
     pub preview_handle: LivePreviewHandle,
@@ -191,13 +191,11 @@ pub struct StudioView {
     pub preview_dims: (u32, u32),
     pub preview_source_label: String,
 
-    // In-canvas OBS-style movable & resizable webcam overlay state (zero desktop window clutter)
     pub camera_capture: CameraCaptureHandle,
     pub camera_image: Option<Arc<RenderImage>>,
     pub camera_gen: u64,
     pub camera_drag: Option<CameraDrag>,
 
-    // QoL: pre-recording countdown, post-recording actions, shortcuts sheet & draggable spectrum bar
     pub countdown_remaining: Option<u8>,
     pub countdown_deadline: Option<Instant>,
     pub auto_stop_input: String,
@@ -216,21 +214,19 @@ pub struct StudioView {
 impl StudioView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut store = AppStore::load();
-        // Privacy hygiene: never turn on the webcam automatically on cold launch
+        // Never enable the webcam automatically on cold launch.
         store.camera.enabled = false;
-        // Migrate old untouched default filename to wlscreenrec_<timestamp>.ext
+        // Migrate legacy default filename and audio bool from older config files.
         if store.current.filename.trim() == "screenrecord.mp4" {
             store.current.filename = "wlscreenrec.mp4".into();
             store.current.auto_timestamp = true;
         }
-        // Prune deleted files from persisted recent recordings list
         store
             .recent_clips
             .retain(|c| PathBuf::from(&c.full_path).exists());
         store.recent_clips.truncate(10);
         let probe = SystemProbe::run(&store.current.binary_path);
 
-        // Migrate legacy audio bool -> 4-mode AudioCaptureMode cleanly
         if store.current.audio && store.current.audio_mode == AudioCaptureMode::Muted {
             let is_mon = store.current.audio_device.ends_with(".monitor");
             store.current.audio_mode = if is_mon {
@@ -260,11 +256,11 @@ impl StudioView {
             true,
             NavSection::Record,
             store.appearance.preview_fps.interval_ms(),
+            &store.appearance.accent_hex,
         );
         let preview_handle = LivePreviewHandle::start(initial_target);
         let camera_capture = CameraCaptureHandle::new();
 
-        // 42ms (~24 fps) ticker drives live screen preview, in-canvas webcam feed, and process telemetry
         let ticker = cx.spawn(async move |this, cx| {
             let mut ticks: u32 = 0;
             loop {
@@ -275,7 +271,6 @@ impl StudioView {
                 let keep_going = this.update(cx, |view, cx| {
                     let mut dirty = false;
 
-                    // 1. Pull newest live screen preview frame and drop previous GPU texture
                     if view.preview_enabled
                         && view.nav == NavSection::Record
                         && let Some(snap) = view.preview_handle.take_if_newer(view.preview_gen)
@@ -289,7 +284,6 @@ impl StudioView {
                         dirty = true;
                     }
 
-                    // 2. Pull newest in-canvas webcam overlay frame when enabled
                     if view.store.camera.enabled && view.nav == NavSection::Record {
                         let square = view.store.camera.shape == CameraShape::Circle;
                         if let Some(snap) = view.camera_capture.take_frame(
@@ -306,7 +300,6 @@ impl StudioView {
                         }
                     }
 
-                    // 3. Drive pre-recording countdown timer if active
                     if let Some(deadline) = view.countdown_deadline {
                         let now = Instant::now();
                         if now >= deadline {
@@ -324,7 +317,6 @@ impl StudioView {
                         }
                     }
 
-                    // 4. Enforce optional Auto-Stop recording timer cleanly
                     let auto_mins = view.store.appearance.auto_stop_minutes;
                     if auto_mins > 0
                         && view.process.state() == RecordingState::Recording
@@ -342,38 +334,41 @@ impl StudioView {
                         dirty = true;
                     }
 
-                    // 5. Poll wl-screenrec child process & background camera composite every ~210ms
-                    if ticks % 5 == 0 {
+                    if ticks.is_multiple_of(5) {
                         match view.process.poll() {
                             PollEvent::ExitedOk { file, size_bytes } => {
-                                let size_label = size_bytes
-                                    .map(format_bytes)
-                                    .unwrap_or_else(|| "saved".into());
-                                let display_name = PathBuf::from(&file)
-                                    .file_name()
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or(&file)
-                                    .to_string();
-                                let clip = SavedClip {
-                                    full_path: file.clone(),
-                                    display_name: display_name.clone(),
-                                    size_label: size_label.clone(),
-                                    saved_at: chrono::Local::now().format("%H:%M").to_string(),
-                                };
-                                view.last_saved_clip = Some(clip.clone());
-                                view.store
-                                    .recent_clips
-                                    .retain(|c| c.full_path != clip.full_path);
-                                view.store.recent_clips.insert(0, clip);
-                                view.store.recent_clips.truncate(10);
-                                view.persist();
-                                view.status_notice =
-                                    Some(format!("Saved {display_name} ({size_label})"));
-                                if view.store.appearance.desktop_notifications {
-                                    send_desktop_notification(
-                                        "Recording Saved",
-                                        &format!("{display_name} ({size_label})"),
-                                    );
+                                if file.starts_with("/dev/") {
+                                    view.status_notice = Some("Virtual Camera stopped".into());
+                                } else {
+                                    let size_label = size_bytes
+                                        .map(format_bytes)
+                                        .unwrap_or_else(|| "saved".into());
+                                    let display_name = PathBuf::from(&file)
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or(&file)
+                                        .to_string();
+                                    let clip = SavedClip {
+                                        full_path: file.clone(),
+                                        display_name: display_name.clone(),
+                                        size_label: size_label.clone(),
+                                        saved_at: chrono::Local::now().format("%H:%M").to_string(),
+                                    };
+                                    view.last_saved_clip = Some(clip.clone());
+                                    view.store
+                                        .recent_clips
+                                        .retain(|c| c.full_path != clip.full_path);
+                                    view.store.recent_clips.insert(0, clip);
+                                    view.store.recent_clips.truncate(10);
+                                    view.persist();
+                                    view.status_notice =
+                                        Some(format!("Saved {display_name} ({size_label})"));
+                                    if view.store.appearance.desktop_notifications {
+                                        send_desktop_notification(
+                                            "Recording Saved",
+                                            &format!("{display_name} ({size_label})"),
+                                        );
+                                    }
                                 }
                                 dirty = true;
                             }
@@ -413,7 +408,7 @@ impl StudioView {
             String::new()
         };
 
-        // Global window-level keystroke observer so F9, Ctrl+R, F10, Space, 1-4, ? ALWAYS work even if focus shifts
+        // Global observer keeps shortcuts active even when focus shifts.
         let key_sub = cx.observe_keystrokes(|this, event, window, cx| {
             this.handle_keystroke(&event.keystroke, window, cx);
         });
@@ -479,6 +474,7 @@ impl StudioView {
             self.preview_crop_to_area,
             self.nav,
             self.store.appearance.preview_fps.interval_ms(),
+            &self.store.appearance.accent_hex,
         );
         self.preview_handle.update_target(target);
     }
@@ -540,6 +536,25 @@ impl StudioView {
     }
 
     pub fn apply_profile(&mut self, name: String, mut config: RecorderConfig) {
+        // Preserve user's folder, binary path, and display when a preset leaves them empty.
+        if config.output_dir.trim().is_empty() && !self.store.current.output_dir.trim().is_empty() {
+            config.output_dir = self.store.current.output_dir.clone();
+        }
+        if config.binary_path.trim().is_empty() && !self.store.current.binary_path.trim().is_empty()
+        {
+            config.binary_path = self.store.current.binary_path.clone();
+        }
+        if config.capture_mode == CaptureMode::Display
+            && config.output.trim().is_empty()
+            && self.probe.displays.len() > 1
+        {
+            if !self.store.current.output.trim().is_empty() {
+                config.output = self.store.current.output.clone();
+            } else {
+                config.output = self.probe.displays[0].name.clone();
+            }
+        }
+        config.sync_audio_from_mode(&self.probe.audio_sources);
         config.clamp_max_fps_to_display(&self.probe.displays);
         self.store.active_profile = name.clone();
         self.store.current = config;
@@ -802,6 +817,14 @@ impl StudioView {
         cx.notify();
     }
 
+    pub fn clear_recent_clips(&mut self, cx: &mut Context<Self>) {
+        self.store.recent_clips.clear();
+        self.confirm_delete_clip = None;
+        self.persist();
+        self.status_notice = Some("Cleared recent recordings list".into());
+        cx.notify();
+    }
+
     pub fn set_auto_stop_minutes(&mut self, mins: u32) {
         let clamped = mins.min(1440);
         self.store.appearance.auto_stop_minutes = clamped;
@@ -813,7 +836,6 @@ impl StudioView {
         self.persist();
     }
 
-    /// Unified, fail-loud recording toggle invoked by both the Start/Stop CTA and F9 / Ctrl+R.
     pub fn try_toggle_recording(&mut self) {
         if self.countdown_remaining.is_some() {
             self.cancel_countdown();
@@ -1086,6 +1108,7 @@ impl StudioView {
         let mut changed = false;
         if self.is_dragging_hue {
             self.is_dragging_hue = false;
+            self.sync_preview_target();
             changed = true;
         }
         if self.camera_drag.take().is_some() {
@@ -1206,53 +1229,82 @@ impl StudioView {
     }
 
     fn on_field_edited(&mut self, field: FieldId) {
-        if field == FieldId::MaxFps {
-            let mut seen_dot = false;
-            let cleaned: String = self
-                .store
-                .current
-                .max_fps
-                .chars()
-                .filter(|c| {
-                    if c.is_ascii_digit() {
-                        true
-                    } else if *c == '.' && !seen_dot {
-                        seen_dot = true;
-                        true
-                    } else {
-                        false
-                    }
-                })
-                .take(6)
-                .collect();
-            self.store.current.max_fps = cleaned;
-            if let Some(max_hz) = self
-                .store
-                .current
-                .clamp_max_fps_to_display(&self.probe.displays)
-            {
-                self.status_notice =
-                    Some(format!("Max FPS capped at display refresh rate ({max_hz} Hz)"));
+        match field {
+            FieldId::MaxFps => {
+                sanitize_decimal(&mut self.store.current.max_fps, 6);
+                if let Some(max_hz) = self
+                    .store
+                    .current
+                    .clamp_max_fps_to_display(&self.probe.displays)
+                {
+                    self.status_notice =
+                        Some(format!("Max FPS capped at display refresh rate ({max_hz} Hz)"));
+                }
+                self.persist();
+                return;
             }
-            self.persist();
-            return;
-        }
-        if field == FieldId::AutoStopMinutes {
-            let digits: String = self
-                .auto_stop_input
-                .chars()
-                .filter(|c| c.is_ascii_digit())
-                .take(4)
-                .collect();
-            let parsed = digits.parse::<u32>().unwrap_or(0).min(1440);
-            self.auto_stop_input = if parsed > 0 {
-                parsed.to_string()
-            } else {
-                String::new()
-            };
-            self.store.appearance.auto_stop_minutes = parsed;
-            self.persist();
-            return;
+            FieldId::AutoStopMinutes => {
+                let digits: String = self
+                    .auto_stop_input
+                    .chars()
+                    .filter(|c| c.is_ascii_digit())
+                    .take(4)
+                    .collect();
+                let parsed = digits.parse::<u32>().unwrap_or(0).min(1440);
+                self.auto_stop_input = if parsed > 0 {
+                    parsed.to_string()
+                } else {
+                    String::new()
+                };
+                self.store.appearance.auto_stop_minutes = parsed;
+                self.persist();
+                return;
+            }
+            FieldId::AccentHex => {
+                let hex_digits: String = self
+                    .store
+                    .appearance
+                    .accent_hex
+                    .chars()
+                    .filter(|c| c.is_ascii_hexdigit())
+                    .take(6)
+                    .map(|c| c.to_ascii_uppercase())
+                    .collect();
+                self.store.appearance.accent_hex = if hex_digits.is_empty() {
+                    String::new()
+                } else {
+                    format!("#{hex_digits}")
+                };
+                self.persist();
+                self.sync_preview_target();
+                return;
+            }
+            FieldId::VideoBitrate => sanitize_decimal(&mut self.store.current.bitrate_value, 8),
+            FieldId::AudioBitrate => {
+                sanitize_decimal(&mut self.store.current.audio_bitrate_value, 8);
+            }
+            FieldId::RegionX => sanitize_signed_int(&mut self.store.current.region_x, 6),
+            FieldId::RegionY => sanitize_signed_int(&mut self.store.current.region_y, 6),
+            FieldId::RegionW => sanitize_uint(&mut self.store.current.region_w, 5),
+            FieldId::RegionH => sanitize_uint(&mut self.store.current.region_h, 5),
+            FieldId::EncodeWidth => sanitize_uint(&mut self.store.current.encode_width, 5),
+            FieldId::EncodeHeight => sanitize_uint(&mut self.store.current.encode_height, 5),
+            FieldId::GopSize => sanitize_uint(&mut self.store.current.gop_size, 5),
+            FieldId::HistorySeconds => sanitize_uint(&mut self.store.current.history_seconds, 5),
+            FieldId::AudioDevice => {
+                let dev = self.store.current.audio_device.trim().to_string();
+                if !dev.is_empty() && self.store.current.audio_mode == AudioCaptureMode::Muted {
+                    self.store.current.audio = true;
+                    if dev.ends_with(".monitor") {
+                        self.store.current.audio_mode = AudioCaptureMode::Desktop;
+                        self.store.current.desktop_audio_device = dev;
+                    } else {
+                        self.store.current.audio_mode = AudioCaptureMode::Mic;
+                        self.store.current.mic_audio_device = dev;
+                    }
+                }
+            }
+            _ => {}
         }
         if field != FieldId::NewProfileName {
             self.persist();
@@ -1297,14 +1349,12 @@ impl StudioView {
             return;
         }
 
-        // Start / Stop Recording: F9 OR Ctrl+R (works on every keyboard including Fn-locked laptops)
         if key_lower == "f9" || (ctrl && key_lower == "r") {
             self.try_toggle_recording();
             cx.notify();
             return;
         }
 
-        // Save Replay Buffer (SIGUSR1): F10 OR Ctrl+S
         if (key_lower == "f10" || (ctrl && key_lower == "s"))
             && self.process.state() == RecordingState::BufferingHistory
         {
@@ -1313,7 +1363,6 @@ impl StudioView {
             return;
         }
 
-        // Quick studio toggles via Ctrl shortcuts (always available)
         if ctrl && key_lower == "k" {
             self.toggle_camera_overlay(cx);
             return;
@@ -1440,11 +1489,14 @@ impl StudioView {
 
         if !ctrl && !ks.modifiers.alt {
             if let Some(ch) = &ks.key_char {
-                if let Some(buf) = self.field_mut(field) {
-                    buf.push_str(ch);
+                let clean: String = ch.chars().filter(|c| !c.is_control()).collect();
+                if !clean.is_empty() {
+                    if let Some(buf) = self.field_mut(field) {
+                        buf.push_str(&clean);
+                    }
+                    self.on_field_edited(field);
+                    cx.notify();
                 }
-                self.on_field_edited(field);
-                cx.notify();
             } else if key_lower == "space" {
                 if let Some(buf) = self.field_mut(field) {
                     buf.push(' ');
@@ -1456,12 +1508,52 @@ impl StudioView {
     }
 }
 
+fn sanitize_uint(buf: &mut String, max_len: usize) {
+    *buf = buf
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .take(max_len)
+        .collect();
+}
+
+fn sanitize_signed_int(buf: &mut String, max_len: usize) {
+    let mut out = String::new();
+    for (idx, c) in buf.chars().enumerate() {
+        if (idx == 0 && c == '-') || c.is_ascii_digit() {
+            out.push(c);
+            if out.len() >= max_len {
+                break;
+            }
+        }
+    }
+    *buf = out;
+}
+
+fn sanitize_decimal(buf: &mut String, max_len: usize) {
+    let mut seen_dot = false;
+    *buf = buf
+        .chars()
+        .filter(|c| {
+            if c.is_ascii_digit() {
+                true
+            } else if *c == '.' && !seen_dot {
+                seen_dot = true;
+                true
+            } else {
+                false
+            }
+        })
+        .take(max_len)
+        .collect();
+}
+
 fn compute_preview_target(
     cfg: &RecorderConfig,
     preview_enabled: bool,
     crop_to_area: bool,
     nav: NavSection,
     interval_ms: u64,
+    accent_hex: &str,
 ) -> PreviewTarget {
     let crop_region = if cfg.capture_mode == CaptureMode::Region {
         match (
@@ -1484,6 +1576,7 @@ fn compute_preview_target(
         crop_region,
         crop_to_area,
         interval_ms,
+        accent_rgb: parse_hex_rgb(accent_hex).unwrap_or((0xa8, 0xc7, 0xfa)),
     }
 }
 

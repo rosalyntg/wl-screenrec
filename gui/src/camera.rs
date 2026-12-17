@@ -64,17 +64,14 @@ impl CameraShape {
     }
 }
 
-/// Persisted in-canvas OBS-style webcam overlay layout (normalized to the video frame).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CameraOverlaySettings {
     pub enabled: bool,
     pub device: String,
-    /// Left edge as a fraction of the video frame width (`0.0..=1.0`).
+    /// Normalized to video frame bounds (`0.0..=1.0`, `width_frac` in `0.12..=0.55`).
     pub pos_x: f32,
-    /// Top edge as a fraction of the video frame height (`0.0..=1.0`).
     pub pos_y: f32,
-    /// Overlay width as a fraction of the video frame width (`0.12..=0.55`).
     pub width_frac: f32,
     pub shape: CameraShape,
     pub mirror: bool,
@@ -95,7 +92,6 @@ impl Default for CameraOverlaySettings {
 }
 
 impl CameraOverlaySettings {
-    /// Computes `(x_px, y_px, w_px, h_px)` inside a video rectangle of size `(stage_w, stage_h)`.
     pub fn rect_in_stage(&self, stage_w: f32, stage_h: f32) -> (f32, f32, f32, f32) {
         let w_frac = self.width_frac.clamp(0.12, 0.55);
         let (w, h) = match self.shape {
@@ -167,9 +163,7 @@ pub struct CameraFrameSnapshot {
     pub image: Arc<RenderImage>,
 }
 
-/// Shared, thread-safe live V4L2 webcam engine backed by a single `ffmpeg` reader process.
-/// Supports zero-conflict frame teeing during recording so the webcam stays live in the preview
-/// while simultaneously saving a synced webcam track for automatic compositing.
+/// Single ffmpeg V4L2 reader shared by live preview and recording tee to avoid device-busy errors.
 #[derive(Clone)]
 pub struct CameraCaptureHandle {
     inner: Arc<Mutex<CameraCaptureInner>>,
@@ -239,10 +233,11 @@ impl CameraCaptureHandle {
     }
 
     pub fn stop(&self) {
-        let _ = self.stop_recording_tee();
+        // Stop reader first so it cannot hold self.tee while the tee finalizes.
         if let Ok(mut inner) = self.inner.lock() {
             stop_inner(&mut inner, &self.slot);
         }
+        let _ = self.stop_recording_tee();
     }
 
     pub fn is_active(&self) -> bool {
@@ -256,7 +251,6 @@ impl CameraCaptureHandle {
         self.slot.lock().ok().and_then(|s| s.error.clone())
     }
 
-    /// Starts teeing raw BGRA frames from the active webcam reader into a temporary MKV file.
     pub fn start_recording_tee(&self, output_path: PathBuf) -> Result<()> {
         let _ = self.stop_recording_tee();
         let size_arg = format!("{CAM_RAW_W}x{CAM_RAW_H}");
@@ -303,7 +297,6 @@ impl CameraCaptureHandle {
         Ok(())
     }
 
-    /// Flushes and finalizes the temporary webcam recording, returning its file path if created.
     pub fn stop_recording_tee(&self) -> Option<PathBuf> {
         let mut rec = self.tee.lock().ok()?.take()?;
         drop(rec.stdin.take());
@@ -462,11 +455,10 @@ fn camera_reader_loop(
         if stdout.read_exact(&mut buf).is_err() {
             break;
         }
-        for px in buf.chunks_exact_mut(4) {
+        for px in buf.as_chunks_mut::<4>().0 {
             px[3] = 0xff;
         }
 
-        // Tee raw BGRA frame to active recording encoder if recording with camera overlay
         if let Ok(mut tee_guard) = tee.lock()
             && let Some(rec) = tee_guard.as_mut()
             && let Some(stdin) = rec.stdin.as_mut()
@@ -504,7 +496,6 @@ fn camera_reader_loop(
     }
 }
 
-/// Probes video dimensions `(width, height)` via `ffprobe`, falling back to `1920x1080`.
 fn probe_video_dimensions(path: &Path) -> (u32, u32) {
     let out = Command::new("ffprobe")
         .args([
@@ -535,8 +526,6 @@ fn probe_video_dimensions(path: &Path) -> (u32, u32) {
     (1920, 1080)
 }
 
-/// Composites the recorded webcam track onto the recorded screen video at the exact normalized
-/// position, size, shape, and mirror settings placed in the preview canvas.
 pub fn composite_camera_overlay(
     screen_path: &Path,
     cam_path: &Path,
@@ -553,10 +542,10 @@ pub fn composite_camera_overlay(
     let flip = if settings.mirror { "hflip," } else { "" };
     let filter_complex = match settings.shape {
         CameraShape::Rounded => format!(
-            "[1:v]{flip}scale={cam_w}:{cam_h},format=yuva420p[cam];[0:v][cam]overlay=x={cam_x}:y={cam_y}:shortest=1[out]"
+            "[1:v]{flip}scale={cam_w}:{cam_h},format=yuva420p[cam];[0:v][cam]overlay=x={cam_x}:y={cam_y}:eof_action=pass[out]"
         ),
         CameraShape::Circle => format!(
-            "[1:v]{flip}crop=ih:ih,scale={cam_w}:{cam_w},format=yuva420p,geq=lum='p(X,Y)':cb='p(X,Y)':cr='p(X,Y)':a='if(lte(hypot(X-W/2,Y-H/2),W/2-1),255,0)'[cam];[0:v][cam]overlay=x={cam_x}:y={cam_y}:shortest=1[out]"
+            "[1:v]{flip}crop=ih:ih,scale={cam_w}:{cam_w},format=yuva420p,geq=lum='p(X,Y)':cb='p(X,Y)':cr='p(X,Y)':a='if(lte(hypot(X-W/2,Y-H/2),W/2-1),255,0)'[cam];[0:v][cam]overlay=x={cam_x}:y={cam_y}:eof_action=pass[out]"
         ),
     };
 
@@ -593,7 +582,6 @@ pub fn composite_camera_overlay(
     Ok(())
 }
 
-/// Applies optional horizontal mirroring and center square crop (for Circle overlay) in memory.
 pub fn transform_bgra_frame(
     src: &[u8],
     src_w: u32,

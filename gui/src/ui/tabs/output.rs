@@ -5,7 +5,7 @@ use gpui::{
 use crate::{
     config::KeyValue,
     icons::Icon,
-    probe::{abbreviate_home, default_recordings_dir, free_disk_bytes},
+    probe::{abbreviate_home, free_disk_bytes},
     process::{format_bytes, open_with_xdg},
     theme::FONT_MONO,
     ui::{FieldId, StudioView, widgets},
@@ -144,15 +144,15 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
             widgets::m3_input(
                 t,
                 "input-output-dir",
-                if cfg.output_dir.is_empty() {
-                    &dir_display
-                } else {
-                    &cfg.output_dir
-                },
-                &abbreviate_home(&default_recordings_dir()),
+                &cfg.output_dir,
+                &dir_display,
                 view.active_field == Some(FieldId::OutputDir),
                 235.0,
             )
+            .tooltip(widgets::tip(
+                t,
+                "Custom recordings folder path (leave empty to dynamically use your system Videos folder)",
+            ))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.focus_field(FieldId::OutputDir, window, cx);
             })),
@@ -254,8 +254,10 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
     mux_opts_body = mux_opts_body.child(
         div()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
+            .gap(px(8.0))
             .child(
                 div()
                     .text_xs()

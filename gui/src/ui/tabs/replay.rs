@@ -166,9 +166,10 @@ pub fn render_replay_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
         live_body = live_body.child(
             div()
                 .id("replay-tab-flush")
-                .w(px(260.0))
-                .h(px(40.0))
-                .px(px(16.0))
+                .w(t.s(260.0))
+                .max_w_full()
+                .h(t.s(40.0))
+                .px(t.s(16.0))
                 .rounded_full()
                 .bg(t.amber)
                 .hover(move |s| s.bg(t.amber_hover))
@@ -182,7 +183,7 @@ pub fn render_replay_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
                     this.flush_history();
                     cx.notify();
                 }))
-                .child(Icon::Replay.render(16.0, t.on_amber))
+                .child(Icon::Replay.render(t.icon(16.0), t.on_amber))
                 .child(
                     div()
                         .text_xs()

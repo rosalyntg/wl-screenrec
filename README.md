@@ -6,7 +6,7 @@
 
 **Hardware-accelerated Wayland screen recorder with a native Rust GPUI studio interface.**
 
-Zero-copy DMA-BUF screen capture and GPU VAAPI encoding paired with a pure-Rust desktop GUI. No Electron, no WebView, no TypeScript.
+Zero-copy DMA-BUF screen capture and GPU VAAPI encoding paired with a pure-Rust desktop GUI.
 
 [![CI](https://github.com/rry0ku/wl-screenrec/actions/workflows/rust.yml/badge.svg)](https://github.com/rry0ku/wl-screenrec/actions/workflows/rust.yml)
 [![Release Packages](https://github.com/rry0ku/wl-screenrec/actions/workflows/release.yml/badge.svg)](https://github.com/rry0ku/wl-screenrec/actions/workflows/release.yml)

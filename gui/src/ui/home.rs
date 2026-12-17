@@ -16,8 +16,7 @@ use crate::{
     ui::{AdvancedTab, CameraDrag, FieldId, NavSection, StudioView, widgets},
 };
 
-/// Computes the exact pixel `(video_w, video_h)` of the fitted screen video frame inside the preview stage,
-/// so the in-canvas webcam drag/resize coordinates align 1:1 with the recorded output video.
+/// Returns fitted stage (width, height) so webcam drag/resize matches recorded output 1:1.
 pub fn compute_video_stage_dims(view: &StudioView) -> (f32, f32) {
     let t = view.theme();
     let rail_w = (72.0 * t.scale).round();
@@ -41,7 +40,6 @@ pub fn compute_video_stage_dims(view: &StudioView) -> (f32, f32) {
     (w.round().max(160.0), h.round().max(110.0))
 }
 
-/// Responsive Material 3 Home view with OBS-style live preview + in-canvas draggable/resizable webcam overlay.
 pub fn render_home_view(view: &StudioView, cx: &mut Context<StudioView>) -> impl IntoElement {
     let t = view.theme();
     let cfg = &view.store.current;
@@ -97,6 +95,9 @@ pub fn render_home_view(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                 .gap(px(6.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.store.current.capture_mode = CaptureMode::Display;
+                    this.store
+                        .current
+                        .clamp_max_fps_to_display(&this.probe.displays);
                     this.persist();
                     this.sync_preview_target();
                     cx.notify();
@@ -140,6 +141,9 @@ pub fn render_home_view(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                 .gap(px(6.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.store.current.capture_mode = CaptureMode::Region;
+                    this.store
+                        .current
+                        .clamp_max_fps_to_display(&this.probe.displays);
                     this.persist();
                     this.sync_preview_target();
                     cx.notify();
@@ -426,7 +430,6 @@ pub fn render_home_view(view: &StudioView, cx: &mut Context<StudioView>) -> impl
     let audio_card = render_simple_audio_card(view, cx);
     let output_card = render_simple_output_card(view, cx);
 
-    // Responsive breakpoint: stack Audio and Output vertically on narrower windows so nothing clips
     let is_compact_cols = view.viewport_w < 880.0 * t.scale;
     let bottom_row = if is_compact_cols {
         div()
@@ -495,7 +498,6 @@ fn render_live_preview_viewport(
         .items_center()
         .justify_center();
 
-    // Inner exact-aspect-ratio video frame container: screen preview + draggable/resizable webcam overlay
     let mut video_box = div()
         .relative()
         .w(px(video_w))
@@ -607,7 +609,6 @@ fn render_live_preview_viewport(
         );
     }
 
-    // In-canvas OBS-style movable & resizable webcam PiP layer (lives strictly inside the app preview!)
     if view.store.camera.enabled {
         let cam = &view.store.camera;
         let (cx_px, cy_px, cw_px, ch_px) = cam.rect_in_stage(video_w, video_h);
@@ -723,7 +724,6 @@ fn render_live_preview_viewport(
 
         video_box = video_box.child(cam_layer);
 
-        // Live precision position/size HUD pill while dragging or resizing webcam
         if is_dragging {
             let xp = (cam.pos_x * 100.0).round() as u32;
             let yp = (cam.pos_y * 100.0).round() as u32;
@@ -749,7 +749,6 @@ fn render_live_preview_viewport(
 
     viewport = viewport.child(video_box);
 
-    // Signature broadcast viewfinder corner brackets (subtle 12px precision L-corners)
     let bracket_col = if state == RecordingState::Recording {
         t.record
     } else if matches!(
@@ -806,7 +805,6 @@ fn render_live_preview_viewport(
                 .border_color(bracket_col),
         );
 
-    // Top-left LIVE badge
     if view.preview_enabled && view.preview_image.is_some() {
         let source_text = if view.preview_source_label.is_empty() {
             "Live Preview".to_string()
@@ -839,8 +837,11 @@ fn render_live_preview_viewport(
         );
     }
 
-    // Bottom-center interactive studio telemetry HUD inside preview stage
-    if view.preview_enabled && view.preview_image.is_some() && view.countdown_remaining.is_none() {
+    if view.preview_enabled
+        && view.preview_image.is_some()
+        && view.countdown_remaining.is_none()
+        && view.camera_drag.is_none()
+    {
         let hud_audio = cfg.audio_mode.label();
         let hud_cam = if view.store.camera.enabled {
             "Cam On"
@@ -952,7 +953,6 @@ fn render_live_preview_viewport(
         );
     }
 
-    // Top-right live REC / REPLAY / COMPOSITING badge, or quiet display spec readout while idle
     if state != RecordingState::Idle {
         let (badge_bg, badge_fg, label) = match state {
             RecordingState::Recording => (
@@ -1027,7 +1027,6 @@ fn render_live_preview_viewport(
         );
     }
 
-    // Centered pre-recording countdown overlay inside the live preview stage
     if let Some(rem) = view.countdown_remaining {
         viewport = viewport.child(
             div()
@@ -1450,7 +1449,7 @@ fn render_simple_audio_card(
 
     let mut source_list = div()
         .id("home-audio-list")
-        .max_h(t.s(140.0))
+        .max_h(t.s(210.0))
         .overflow_y_scroll()
         .px(t.pad(14.0))
         .pb(t.pad(14.0))
@@ -1482,7 +1481,6 @@ fn render_simple_audio_card(
             );
 
             if show_desk {
-                // Per-App Audio Filter toggle + Multi-Select Active Apps directly on Home!
                 let app_filter_row = div()
                     .pb(px(4.0))
                     .flex()
@@ -1997,7 +1995,6 @@ fn render_simple_output_card(
                 ),
         )
         .child(
-            // Prominent Save Folder Picker Bar (dynamically defaults to system Videos folder)
             div()
                 .w_full()
                 .min_w_0()
@@ -2460,13 +2457,55 @@ fn render_recent_recordings_card(
         );
     }
 
-    widgets::m3_card(
-        t,
-        "Recent Recordings",
-        Some("Persisted library"),
-        Some(Icon::Folder),
-    )
-    .child(rows)
+    let count = view.store.recent_clips.len();
+    let mut header_bar = div()
+        .w_full()
+        .min_w_0()
+        .px(t.pad(18.0))
+        .pt(t.pad(15.0))
+        .pb(t.pad(11.0))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(t.gap(8.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(t.gap(10.0))
+                .child(Icon::Folder.render(t.icon(18.0), t.primary))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(t.on_surface)
+                        .child(format!("Recent Recordings ({count})")),
+                ),
+        );
+    header_bar = header_bar.child(
+        widgets::m3_chip(t, "rec-clear-list", "Clear List", false)
+            .tooltip(widgets::tip(
+                t,
+                "Clear recent recordings list (keeps all video files on disk)",
+            ))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.clear_recent_clips(cx);
+            })),
+    );
+
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .bg(t.surface_card)
+        .border_1()
+        .border_color(t.outline_subtle)
+        .rounded(px(20.0))
+        .overflow_hidden()
+        .child(header_bar)
+        .child(rows)
 }
 
 fn set_ext(filename: &mut String, ext: &str) {

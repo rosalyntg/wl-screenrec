@@ -104,7 +104,6 @@ pub fn render_presets_view(view: &StudioView, cx: &mut Context<StudioView>) -> i
         widgets::m3_card(t, "Built-in Presets", Some("One-tap configurations"), Some(Icon::Bookmarks))
             .child(builtin_list);
 
-    // Custom profiles card
     let mut custom_body = div()
         .flex()
         .flex_col()

@@ -63,7 +63,8 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
         .child(unit_chips)
         .child(
             div()
-                .w(px(78.0))
+                .min_w(t.s(84.0))
+                .whitespace_nowrap()
                 .text_xs()
                 .font_family(FONT_MONO)
                 .text_color(t.on_surface_variant)
@@ -472,8 +473,10 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
     enc_opts_list = enc_opts_list.child(
         div()
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
+            .gap(px(8.0))
             .child(
                 div()
                     .text_xs()

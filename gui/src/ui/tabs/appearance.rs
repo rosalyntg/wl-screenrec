@@ -19,7 +19,6 @@ pub fn render_appearance_tab(
     let t = view.theme();
     let app = &view.store.appearance;
 
-    // 1. Visual Theme Cards: OLED Black, Dark, Light
     let mut theme_cards = div()
         .w_full()
         .flex()
@@ -141,7 +140,6 @@ pub fn render_appearance_tab(
         );
     }
 
-    // 2. Interactive Accent Color Palette: 12 Curated Swatches + Smooth Anti-Aliased SDF Spectrum Pill + Custom Hex
     let current_hex = app.accent_hex.trim().to_ascii_uppercase();
     let current_seed = parse_hex_rgb(&current_hex).unwrap_or((0x1a, 0x73, 0xe8));
     let (current_hue, _, _) = rgb_to_hsl(current_seed.0, current_seed.1, current_seed.2);
@@ -176,6 +174,7 @@ pub fn render_appearance_tab(
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.store.appearance.accent_hex = hex_owned.clone();
                 this.persist();
+                this.sync_preview_target();
                 cx.notify();
             }));
         if selected {
@@ -184,7 +183,6 @@ pub fn render_appearance_tab(
         swatch_grid = swatch_grid.child(dot);
     }
 
-    // Smooth anti-aliased pill image with continuous click & drag hue scrubbing
     let bounds_capture = view.hue_bar_bounds.clone();
     let bounds_tracker = canvas(
         move |bounds, _, _| {
@@ -322,7 +320,6 @@ pub fn render_appearance_tab(
     .child(theme_cards)
     .child(palette_section);
 
-    // 3. Scaling, Interface & Everyday Workflow QoL
     let mut scale_chips = div().flex().flex_wrap().items_center().gap(t.gap(6.0));
     for (idx, &scale) in UiScale::ALL.iter().enumerate() {
         scale_chips = scale_chips.child(
