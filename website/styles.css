@@ -311,19 +311,6 @@ code {
   text-align: center;
 }
 
-.hero-rings {
-  position: absolute;
-  top: 0;
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(1440px, 100vw);
-  height: auto;
-  color: rgba(255, 177, 192, 0.085);
-  pointer-events: none;
-  mask-image: linear-gradient(to bottom, #000 0%, #000 68%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 68%, transparent 100%);
-}
-
 .hero-inner {
   position: relative;
   z-index: 1;
