@@ -247,6 +247,15 @@ impl CameraCaptureHandle {
             .unwrap_or(false)
     }
 
+    pub fn is_streaming(&self) -> bool {
+        self.is_active()
+            && self
+                .slot
+                .lock()
+                .map(|s| s.error.is_none() && s.generation > 0)
+                .unwrap_or(false)
+    }
+
     pub fn error(&self) -> Option<String> {
         self.slot.lock().ok().and_then(|s| s.error.clone())
     }
@@ -542,26 +551,29 @@ pub fn composite_camera_overlay(
     let flip = if settings.mirror { "hflip," } else { "" };
     let filter_complex = match settings.shape {
         CameraShape::Rounded => format!(
-            "[1:v]{flip}scale={cam_w}:{cam_h},format=yuva420p[cam];[0:v][cam]overlay=x={cam_x}:y={cam_y}:eof_action=pass[out]"
+            "[1:v]{flip}scale={cam_w}:{cam_h},format=yuva420p[cam];[0:v][cam]overlay=x={cam_x}:y={cam_y}:eof_action=pass,pad=ceil(iw/2)*2:ceil(ih/2)*2[out]"
         ),
         CameraShape::Circle => format!(
-            "[1:v]{flip}crop=ih:ih,scale={cam_w}:{cam_w},format=yuva420p,geq=lum='p(X,Y)':cb='p(X,Y)':cr='p(X,Y)':a='if(lte(hypot(X-W/2,Y-H/2),W/2-1),255,0)'[cam];[0:v][cam]overlay=x={cam_x}:y={cam_y}:eof_action=pass[out]"
+            "[1:v]{flip}crop=ih:ih,scale={cam_w}:{cam_w},format=yuva420p,geq=lum='p(X,Y)':cb='p(X,Y)':cr='p(X,Y)':a='if(lte(hypot(X-W/2,Y-H/2),W/2-1),255,0)'[cam];[0:v][cam]overlay=x={cam_x}:y={cam_y}:eof_action=pass,pad=ceil(iw/2)*2:ceil(ih/2)*2[out]"
         ),
     };
 
-    let output = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+    let ext = final_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
         .arg(screen_path)
         .arg("-i")
         .arg(cam_path)
         .args(["-filter_complex", &filter_complex])
-        .args([
-            "-map",
-            "[out]",
-            "-map",
-            "0:a?",
-            "-c:a",
-            "copy",
+        .args(["-map", "[out]", "-map", "0:a?", "-c:a", "copy"]);
+    if ext == "webm" {
+        cmd.args(["-c:v", "libvpx-vp9", "-crf", "24", "-b:v", "0", "-pix_fmt", "yuv420p"]);
+    } else {
+        cmd.args([
             "-c:v",
             "libx264",
             "-preset",
@@ -570,7 +582,12 @@ pub fn composite_camera_overlay(
             "18",
             "-pix_fmt",
             "yuv420p",
-        ])
+        ]);
+        if matches!(ext.as_str(), "mp4" | "mov" | "m4v") {
+            cmd.args(["-movflags", "+faststart"]);
+        }
+    }
+    let output = cmd
         .arg(final_path)
         .output()
         .context("Failed to execute ffmpeg for camera overlay compositing")?;

@@ -59,6 +59,8 @@ pub struct AudioSourceInfo {
     pub name: String,
     pub description: String,
     pub is_monitor: bool,
+    pub is_default: bool,
+    pub is_running: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -535,7 +537,110 @@ fn extract_quoted_prop(line: &str, prefix: &str) -> Option<String> {
     Some(rest.trim_matches('"').to_string())
 }
 
-fn probe_pactl_sources() -> Vec<AudioSourceInfo> {
+fn pactl_query_default(subcmd: &str, info_prefix: &str) -> Option<String> {
+    if let Ok(out) = Command::new("pactl").arg(subcmd).output()
+        && out.status.success()
+    {
+        let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !val.is_empty() && !val.starts_with('@') {
+            return Some(val);
+        }
+    }
+    let out = Command::new("pactl").arg("info").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        if let Some(rest) = line.trim().strip_prefix(info_prefix) {
+            let val = rest.trim();
+            if !val.is_empty() {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub fn preferred_mic_source<'a>(
+    sources: &'a [AudioSourceInfo],
+    pinned: &str,
+) -> Option<&'a AudioSourceInfo> {
+    let trimmed = pinned.trim();
+    if !trimmed.is_empty()
+        && trimmed != "default"
+        && let Some(exact) = sources
+            .iter()
+            .find(|s| !s.is_monitor && s.name == trimmed)
+    {
+        return Some(exact);
+    }
+    sources
+        .iter()
+        .find(|s| !s.is_monitor && s.is_default)
+        .or_else(|| sources.iter().find(|s| !s.is_monitor && s.is_running))
+        .or_else(|| sources.iter().find(|s| !s.is_monitor))
+}
+
+/// Resolves the live microphone source right before recording starts.
+/// Returns `(resolved_source_name, fell_back_from_missing_pin)`.
+pub fn resolve_live_mic_source(pinned: &str) -> (String, bool) {
+    let sources = probe_pactl_sources();
+    let trimmed = pinned.trim();
+    if !trimmed.is_empty() && trimmed != "default" {
+        if let Some(exact) = sources.iter().find(|s| !s.is_monitor && s.name == trimmed) {
+            return (exact.name.clone(), false);
+        }
+        if let Some(best) = preferred_mic_source(&sources, "") {
+            return (best.name.clone(), true);
+        }
+        return ("default".into(), true);
+    }
+    if let Some(best) = preferred_mic_source(&sources, "") {
+        return (best.name.clone(), false);
+    }
+    ("default".into(), false)
+}
+
+pub fn preferred_desktop_monitor<'a>(
+    sources: &'a [AudioSourceInfo],
+    pinned: &str,
+) -> Option<&'a AudioSourceInfo> {
+    let trimmed = pinned.trim();
+    if !trimmed.is_empty()
+        && let Some(exact) = sources
+            .iter()
+            .find(|s| s.is_monitor && s.name == trimmed)
+    {
+        return Some(exact);
+    }
+    sources
+        .iter()
+        .find(|s| s.is_monitor && s.is_default)
+        .or_else(|| sources.iter().find(|s| s.is_monitor && s.is_running))
+        .or_else(|| sources.iter().find(|s| s.is_monitor))
+}
+
+/// Resolves the live desktop monitor right before recording starts.
+/// Returns `(resolved_source_name, fell_back_from_missing_pin)`.
+pub fn resolve_live_desktop_monitor(pinned: &str) -> (Option<String>, bool) {
+    let sources = probe_pactl_sources();
+    let trimmed = pinned.trim();
+    if !trimmed.is_empty()
+        && let Some(exact) = sources.iter().find(|s| s.is_monitor && s.name == trimmed)
+    {
+        return (Some(exact.name.clone()), false);
+    }
+    if let Some(best) = preferred_desktop_monitor(&sources, "") {
+        return (Some(best.name.clone()), !trimmed.is_empty());
+    }
+    if let Some(sink) = pactl_query_default("get-default-sink", "Default Sink:") {
+        return (Some(format!("{sink}.monitor")), !trimmed.is_empty());
+    }
+    (None, !trimmed.is_empty())
+}
+
+pub fn probe_pactl_sources() -> Vec<AudioSourceInfo> {
     let Ok(out) = Command::new("pactl").args(["list", "sources"]).output() else {
         return Vec::new();
     };
@@ -543,37 +648,79 @@ fn probe_pactl_sources() -> Vec<AudioSourceInfo> {
         return Vec::new();
     }
     let text = String::from_utf8_lossy(&out.stdout);
+    let default_sink = pactl_query_default("get-default-sink", "Default Sink:");
+    let default_source = pactl_query_default("get-default-source", "Default Source:");
+    parse_pactl_sources(&text, default_sink.as_deref(), default_source.as_deref())
+}
+
+fn parse_pactl_sources(
+    text: &str,
+    default_sink: Option<&str>,
+    default_source: Option<&str>,
+) -> Vec<AudioSourceInfo> {
+    let default_monitor = default_sink.map(|s| format!("{s}.monitor"));
     let mut sources = Vec::new();
     let mut current_name: Option<String> = None;
     let mut current_desc: Option<String> = None;
+    let mut current_running = false;
+
+    let push_entry = |sources: &mut Vec<AudioSourceInfo>,
+                      name: Option<String>,
+                      desc: Option<String>,
+                      is_running: bool| {
+        let Some(name) = name else {
+            return;
+        };
+        if name.starts_with("wl_screenrec_mix") {
+            return;
+        }
+        let desc = desc.unwrap_or_else(|| name.clone());
+        let is_monitor = name.ends_with(".monitor");
+        let is_default = if is_monitor {
+            default_monitor.as_deref() == Some(name.as_str())
+        } else {
+            default_source == Some(name.as_str())
+        };
+        sources.push(AudioSourceInfo {
+            name,
+            description: desc,
+            is_monitor,
+            is_default,
+            is_running,
+        });
+    };
 
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("Source #") {
-            if let Some(name) = current_name.take() {
-                let desc = current_desc.take().unwrap_or_else(|| name.clone());
-                let is_monitor = name.ends_with(".monitor");
-                sources.push(AudioSourceInfo {
-                    name,
-                    description: desc,
-                    is_monitor,
-                });
-            }
+            push_entry(
+                &mut sources,
+                current_name.take(),
+                current_desc.take(),
+                current_running,
+            );
+            current_running = false;
+        } else if let Some(rest) = trimmed.strip_prefix("State:") {
+            current_running = rest.trim().eq_ignore_ascii_case("RUNNING");
         } else if let Some(rest) = trimmed.strip_prefix("Name:") {
             current_name = Some(rest.trim().to_string());
         } else if let Some(rest) = trimmed.strip_prefix("Description:") {
             current_desc = Some(rest.trim().to_string());
         }
     }
-    if let Some(name) = current_name.take() {
-        let desc = current_desc.take().unwrap_or_else(|| name.clone());
-        let is_monitor = name.ends_with(".monitor");
-        sources.push(AudioSourceInfo {
-            name,
-            description: desc,
-            is_monitor,
-        });
-    }
+    push_entry(
+        &mut sources,
+        current_name.take(),
+        current_desc.take(),
+        current_running,
+    );
+
+    sources.sort_by(|a, b| {
+        b.is_monitor
+            .cmp(&a.is_monitor)
+            .then_with(|| b.is_default.cmp(&a.is_default))
+            .then_with(|| b.is_running.cmp(&a.is_running))
+    });
     sources
 }
 
@@ -853,5 +1000,84 @@ Sink Input #45
         assert_eq!(normalize_desktop_env(Some("Hyprland"), None, true, false), "Hyprland");
         assert_eq!(normalize_desktop_env(Some(""), Some("sway"), true, false), "sway");
         assert_eq!(normalize_desktop_env(None, None, false, true), "X11");
+    }
+
+    #[test]
+    fn parse_pactl_sources_prioritizes_active_default_sink_monitor() {
+        let sample = r#"
+Source #51
+	State: SUSPENDED
+	Name: alsa_output.pci-0000_03_00.6.HiFi__Speaker__sink.monitor
+	Description: Monitor of Ryzen HD Audio Controller Speaker
+
+Source #77
+	State: RUNNING
+	Name: bluez_output.AA_BB_CC.a2dp-sink.monitor
+	Description: Monitor of Rockerz 512 ANC
+
+Source #88
+	State: IDLE
+	Name: wl_screenrec_mix.monitor
+	Description: Monitor of wl-screenrec-mix
+"#;
+        let sources = parse_pactl_sources(
+            sample,
+            Some("bluez_output.AA_BB_CC.a2dp-sink"),
+            None,
+        );
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0].name, "bluez_output.AA_BB_CC.a2dp-sink.monitor");
+        assert!(sources[0].is_default);
+        assert!(sources[0].is_running);
+
+        // Auto picks the active default Bluetooth sink instead of the first ALSA speaker.
+        assert_eq!(
+            preferred_desktop_monitor(&sources, "").map(|s| s.name.as_str()),
+            Some("bluez_output.AA_BB_CC.a2dp-sink.monitor")
+        );
+        // Explicit pin is honored when present.
+        assert_eq!(
+            preferred_desktop_monitor(
+                &sources,
+                "alsa_output.pci-0000_03_00.6.HiFi__Speaker__sink.monitor"
+            )
+            .map(|s| s.name.as_str()),
+            Some("alsa_output.pci-0000_03_00.6.HiFi__Speaker__sink.monitor")
+        );
+        // Disconnected pinned device falls back cleanly to active default sink.
+        assert_eq!(
+            preferred_desktop_monitor(&sources, "bluez_output.OLD.a2dp-sink.monitor")
+                .map(|s| s.name.as_str()),
+            Some("bluez_output.AA_BB_CC.a2dp-sink.monitor")
+        );
+    }
+
+    #[test]
+    fn preferred_mic_source_picks_default_and_falls_back_on_disconnect() {
+        let sample = r#"
+Source #10
+	State: IDLE
+	Name: alsa_input.pci-0000_03_00.6.HiFi__Mic1__source
+	Description: Internal Mic
+
+Source #11
+	State: RUNNING
+	Name: alsa_input.usb-Blue_Yeti.analog-stereo
+	Description: Blue Yeti USB Mic
+"#;
+        let sources = parse_pactl_sources(
+            sample,
+            None,
+            Some("alsa_input.usb-Blue_Yeti.analog-stereo"),
+        );
+        assert_eq!(
+            preferred_mic_source(&sources, "default").map(|s| s.name.as_str()),
+            Some("alsa_input.usb-Blue_Yeti.analog-stereo")
+        );
+        assert_eq!(
+            preferred_mic_source(&sources, "alsa_input.usb-Unplugged.analog-stereo")
+                .map(|s| s.name.as_str()),
+            Some("alsa_input.usb-Blue_Yeti.analog-stereo")
+        );
     }
 }

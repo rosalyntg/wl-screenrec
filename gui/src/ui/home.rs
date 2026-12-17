@@ -1725,6 +1725,99 @@ fn render_simple_audio_card(
                     }
                 }
 
+                let auto_desk_sel = cfg.desktop_audio_device.trim().is_empty();
+                let active_desk_label = crate::probe::preferred_desktop_monitor(
+                    &view.probe.audio_sources,
+                    "",
+                )
+                .map(|s| format!("Auto ({})", s.description))
+                .unwrap_or_else(|| "Auto (Active System Output)".into());
+                source_list = source_list.child(
+                    div()
+                        .id("home-desk-auto")
+                        .px(t.pad(12.0))
+                        .py(t.pad(8.0))
+                        .rounded(px(12.0))
+                        .border_1()
+                        .border_color(if auto_desk_sel {
+                            t.primary_container
+                        } else {
+                            t.surface_low
+                        })
+                        .bg(if auto_desk_sel {
+                            t.primary_container
+                        } else {
+                            t.surface_low
+                        })
+                        .hover(move |s| {
+                            s.bg(if auto_desk_sel {
+                                t.primary_container_hover
+                            } else {
+                                t.surface_hover
+                            })
+                        })
+                        .active(|s| s.opacity(0.85))
+                        .cursor_pointer()
+                        .tooltip(widgets::tip(
+                            t,
+                            "Automatically captures whichever speaker, Bluetooth headset, or USB output is currently active",
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.select_desktop_audio(String::new(), cx);
+                        }))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(Icon::VolumeUp.render(
+                                    t.icon(15.0),
+                                    if auto_desk_sel {
+                                        t.on_primary_container
+                                    } else {
+                                        t.on_surface_variant
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_xs()
+                                        .font_weight(if auto_desk_sel {
+                                            gpui::FontWeight::MEDIUM
+                                        } else {
+                                            gpui::FontWeight::NORMAL
+                                        })
+                                        .text_color(if auto_desk_sel {
+                                            t.on_primary_container
+                                        } else {
+                                            t.on_surface
+                                        })
+                                        .child(active_desk_label),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .text_color(if auto_desk_sel {
+                                    t.on_primary_container
+                                } else {
+                                    t.on_surface_muted
+                                })
+                                .child("Auto"),
+                        ),
+                );
+
                 for (idx, src) in view
                     .probe
                     .audio_sources
@@ -1732,9 +1825,9 @@ fn render_simple_audio_card(
                     .filter(|s| s.is_monitor)
                     .enumerate()
                 {
-                    let sel = cfg.desktop_audio_device == src.name
-                        || (cfg.desktop_audio_device.is_empty() && idx == 0);
+                    let sel = cfg.desktop_audio_device == src.name;
                     let name = src.name.clone();
+                    let badge = if src.is_default { "Active" } else { "Desktop" };
                     source_list = source_list.child(
                         div()
                             .id(("home-desk-src", idx))
@@ -1805,10 +1898,12 @@ fn render_simple_audio_card(
                                     .font_family(FONT_MONO)
                                     .text_color(if sel {
                                         t.on_primary_container
+                                    } else if src.is_default {
+                                        t.primary
                                     } else {
                                         t.on_surface_muted
                                     })
-                                    .child("Desktop"),
+                                    .child(badge),
                             ),
                     );
                 }

@@ -3,7 +3,10 @@ use std::{
     io::{BufRead, BufReader},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     thread,
     time::Instant,
 };
@@ -17,10 +20,14 @@ use nix::{
 use crate::{
     camera::{CameraCaptureHandle, CameraOverlaySettings, composite_camera_overlay},
     config::{AudioCaptureMode, CompletionShell, RecorderConfig},
-    probe::{ActiveAudioApp, probe_active_audio_apps, resolve_wl_screenrec_binary},
+    probe::{
+        ActiveAudioApp, probe_active_audio_apps, resolve_live_desktop_monitor,
+        resolve_live_mic_source, resolve_wl_screenrec_binary,
+    },
 };
 
 const MAX_LOG_LINES: usize = 500;
+static MIX_SINK_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordingState {
@@ -99,7 +106,8 @@ impl ActiveAudioMix {
         include_mic: bool,
         selected_apps: Option<&[ActiveAudioApp]>,
     ) -> Result<(Self, String, String)> {
-        let sink_name = "wl_screenrec_mix";
+        let seq = MIX_SINK_SEQ.fetch_add(1, Ordering::Relaxed);
+        let sink_name = format!("wl_screenrec_mix_{}_{seq}", std::process::id());
         let sink_id = pactl_load_module(&[
             "module-null-sink",
             &format!("sink_name={sink_name}"),
@@ -113,8 +121,10 @@ impl ActiveAudioMix {
             if apps.is_empty() {
                 summary = "Per-app filter active (no selected apps currently playing)".into();
             } else {
+                // Wait briefly for PipeWire to expose the new null-sink playback ports before pw-link.
+                wait_for_pipewire_sink_ports(&sink_name);
                 // Prefer PipeWire pw-link so speakers stay untouched; fall back to moving PulseAudio streams.
-                let linked = link_pipewire_apps_to_sink(apps, sink_name);
+                let linked = link_pipewire_apps_to_sink(apps, &sink_name);
                 if linked > 0 {
                     summary = format!(
                         "Routed {linked} PipeWire app port(s) from {} selected app(s)",
@@ -131,7 +141,7 @@ impl ActiveAudioMix {
                     for app in apps {
                         for id in &app.sink_input_ids {
                             if Command::new("pactl")
-                                .args(["move-sink-input", id, sink_name])
+                                .args(["move-sink-input", id, &sink_name])
                                 .stdout(Stdio::null())
                                 .stderr(Stdio::null())
                                 .status()
@@ -215,6 +225,19 @@ impl ActiveAudioMix {
     }
 }
 
+fn wait_for_pipewire_sink_ports(sink_name: &str) {
+    let needle = format!("{sink_name}:playback_FL");
+    for _ in 0..10 {
+        if let Ok(out) = Command::new("pw-link").arg("-i").output()
+            && out.status.success()
+            && String::from_utf8_lossy(&out.stdout).contains(&needle)
+        {
+            return;
+        }
+        thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
 fn link_pipewire_apps_to_sink(apps: &[ActiveAudioApp], sink_name: &str) -> usize {
     let Ok(out) = Command::new("pw-link").arg("-o").output() else {
         return 0;
@@ -248,20 +271,27 @@ fn link_pipewire_apps_to_sink(apps: &[ActiveAudioApp], sink_name: &str) -> usize
             continue;
         }
 
-        let target_port = if port_name.ends_with("FR") || port_name.ends_with("_1") {
-            format!("{sink_name}:playback_FR")
+        let targets: Vec<String> = if port_name.ends_with("MONO") {
+            vec![
+                format!("{sink_name}:playback_FL"),
+                format!("{sink_name}:playback_FR"),
+            ]
+        } else if port_name.ends_with("FR") || port_name.ends_with("_1") {
+            vec![format!("{sink_name}:playback_FR")]
         } else {
-            format!("{sink_name}:playback_FL")
+            vec![format!("{sink_name}:playback_FL")]
         };
 
-        if Command::new("pw-link")
-            .args([port, &target_port])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-        {
-            linked += 1;
+        for target_port in targets {
+            if Command::new("pw-link")
+                .args([port, &target_port])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                linked += 1;
+            }
         }
     }
     linked
@@ -472,7 +502,7 @@ impl ProcessController {
         let mut active_cam: Option<ActiveCameraComposite> = None;
         let cli_filename = if let Some((cam_handle, cam_settings)) = camera
             && cam_settings.enabled
-            && cam_handle.is_active()
+            && cam_handle.is_streaming()
             && !is_vcam
             && !resolved_output_path.starts_with("/dev/")
         {
@@ -506,7 +536,13 @@ impl ProcessController {
 
         let mut effective_cfg = cfg.clone();
         let mut active_audio_mix: Option<ActiveAudioMix> = None;
+        let is_pulse_backend = effective_cfg.audio_backend.trim().is_empty()
+            || effective_cfg
+                .audio_backend
+                .trim()
+                .eq_ignore_ascii_case("pulse");
         let use_app_filter = effective_cfg.audio
+            && is_pulse_backend
             && effective_cfg.app_audio_filter
             && !effective_cfg.selected_audio_apps.is_empty()
             && matches!(
@@ -514,8 +550,72 @@ impl ProcessController {
                 AudioCaptureMode::Desktop | AudioCaptureMode::DesktopAndMic
             );
         let needs_mix = effective_cfg.audio
+            && is_pulse_backend
             && !is_vcam
             && (effective_cfg.audio_mode == AudioCaptureMode::DesktopAndMic || use_app_filter);
+
+        // Always resolve live PulseAudio/PipeWire sources right before recording so switching
+        // headphones/mics never records silence or crashes on a disconnected device.
+        if effective_cfg.audio
+            && is_pulse_backend
+            && !is_vcam
+            && !use_app_filter
+            && matches!(
+                effective_cfg.audio_mode,
+                AudioCaptureMode::Desktop | AudioCaptureMode::DesktopAndMic
+            )
+        {
+            let pinned = effective_cfg.desktop_audio_device.clone();
+            let (resolved, fell_back) = resolve_live_desktop_monitor(&pinned);
+            if let Some(mon) = resolved {
+                if fell_back {
+                    self.push_system_log(
+                        LogLevel::Warn,
+                        format!(
+                            "Pinned desktop audio '{pinned}' not connected; using active output '{mon}'"
+                        ),
+                    );
+                } else {
+                    self.push_system_log(
+                        LogLevel::System,
+                        format!("Desktop audio source: {mon}"),
+                    );
+                }
+                effective_cfg.desktop_audio_device = mon.clone();
+                if !needs_mix {
+                    effective_cfg.audio_device = mon;
+                }
+            }
+        }
+
+        if effective_cfg.audio
+            && is_pulse_backend
+            && !is_vcam
+            && matches!(
+                effective_cfg.audio_mode,
+                AudioCaptureMode::Mic | AudioCaptureMode::DesktopAndMic
+            )
+        {
+            let pinned_mic = effective_cfg.mic_audio_device.clone();
+            let (resolved_mic, fell_back) = resolve_live_mic_source(&pinned_mic);
+            if fell_back {
+                self.push_system_log(
+                    LogLevel::Warn,
+                    format!(
+                        "Pinned microphone '{pinned_mic}' not connected; using active mic '{resolved_mic}'"
+                    ),
+                );
+            } else if !needs_mix {
+                self.push_system_log(
+                    LogLevel::System,
+                    format!("Microphone source: {resolved_mic}"),
+                );
+            }
+            effective_cfg.mic_audio_device = resolved_mic.clone();
+            if !needs_mix {
+                effective_cfg.audio_device = resolved_mic;
+            }
+        }
 
         if needs_mix {
             // Re-probe at start so newly launched or restarted apps have live stream IDs.

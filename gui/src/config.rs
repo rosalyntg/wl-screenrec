@@ -292,6 +292,8 @@ pub struct RecorderConfig {
     pub app_audio_filter: bool,
     pub selected_audio_apps: Vec<String>,
     pub desktop_audio_device: String,
+    #[serde(default)]
+    pub desktop_audio_pinned: bool,
     pub mic_audio_device: String,
     pub audio_device: String,
     pub audio_backend: String,
@@ -347,6 +349,7 @@ impl Default for RecorderConfig {
             app_audio_filter: false,
             selected_audio_apps: Vec::new(),
             desktop_audio_device: String::new(),
+            desktop_audio_pinned: false,
             mic_audio_device: String::new(),
             audio_device: "default".into(),
             audio_backend: "pulse".into(),
@@ -520,36 +523,26 @@ impl RecorderConfig {
                 self.audio = true;
                 if self.app_audio_filter && !self.selected_audio_apps.is_empty() {
                     self.audio_device = "wl_screenrec_mix.monitor".into();
+                } else if let Some(mon) =
+                    crate::probe::preferred_desktop_monitor(sources, &self.desktop_audio_device)
+                {
+                    self.audio_device = mon.name.clone();
                 } else if !self.desktop_audio_device.trim().is_empty() {
                     self.audio_device = self.desktop_audio_device.clone();
-                } else if let Some(mon) = sources.iter().find(|s| s.is_monitor) {
-                    self.desktop_audio_device = mon.name.clone();
-                    self.audio_device = mon.name.clone();
+                } else {
+                    self.audio_device = "default".into();
                 }
             }
             AudioCaptureMode::Mic => {
                 self.audio = true;
                 if !self.mic_audio_device.trim().is_empty() {
                     self.audio_device = self.mic_audio_device.clone();
-                } else if let Some(mic) = sources.iter().find(|s| !s.is_monitor) {
-                    self.mic_audio_device = mic.name.clone();
-                    self.audio_device = mic.name.clone();
                 } else {
                     self.audio_device = "default".into();
                 }
             }
             AudioCaptureMode::DesktopAndMic => {
                 self.audio = true;
-                if self.desktop_audio_device.trim().is_empty()
-                    && let Some(mon) = sources.iter().find(|s| s.is_monitor)
-                {
-                    self.desktop_audio_device = mon.name.clone();
-                }
-                if self.mic_audio_device.trim().is_empty()
-                    && let Some(mic) = sources.iter().find(|s| !s.is_monitor)
-                {
-                    self.mic_audio_device = mic.name.clone();
-                }
                 self.audio_device = "wl_screenrec_mix.monitor".into();
             }
         }
@@ -686,7 +679,7 @@ impl RecorderConfig {
         }
 
         match self.bitrate_value.trim().parse::<f64>() {
-            Ok(v) if v > 0.0 => {}
+            Ok(v) if v.is_finite() && v > 0.0 => {}
             _ => issues.push(ValidationIssue {
                 severity: IssueSeverity::Error,
                 field: "bitrate",
@@ -755,7 +748,7 @@ impl RecorderConfig {
 
         if self.audio && !self.audio_bitrate_value.trim().is_empty() {
             match self.audio_bitrate_value.trim().parse::<f64>() {
-                Ok(v) if v > 0.0 => {}
+                Ok(v) if v.is_finite() && v > 0.0 => {}
                 _ => issues.push(ValidationIssue {
                     severity: IssueSeverity::Error,
                     field: "audio_bitrate",

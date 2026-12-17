@@ -405,6 +405,87 @@ pub fn render_audio_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                 .text_color(t.on_surface_variant)
                 .child("Desktop Audio Source (System / App Output)"),
         );
+        let auto_desk_sel = cfg.desktop_audio_device.trim().is_empty();
+        let active_desk_sub = crate::probe::preferred_desktop_monitor(
+            &view.probe.audio_sources,
+            "",
+        )
+        .map(|s| format!("Currently active: {}", s.description))
+        .unwrap_or_else(|| "Follows your live PipeWire/PulseAudio default output".into());
+        devices_body = devices_body.child(
+            div()
+                .id("aud-desk-auto")
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .px(t.pad(14.0))
+                .py(t.pad(9.0))
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(if auto_desk_sel { t.primary } else { t.surface_low })
+                .bg(if auto_desk_sel {
+                    t.primary_container
+                } else {
+                    t.surface_low
+                })
+                .hover(move |s| {
+                    s.bg(if auto_desk_sel {
+                        t.primary_container_hover
+                    } else {
+                        t.surface_hover
+                    })
+                })
+                .active(|s| s.opacity(0.85))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.select_desktop_audio(String::new(), cx);
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(if auto_desk_sel {
+                                    t.on_primary_container
+                                } else {
+                                    t.on_surface
+                                })
+                                .child("Auto (Active System Output)"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .text_color(if auto_desk_sel {
+                                    t.on_primary_container
+                                } else {
+                                    t.on_surface_muted
+                                })
+                                .child(active_desk_sub),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .font_family(FONT_MONO)
+                        .text_color(if auto_desk_sel {
+                            t.on_primary_container
+                        } else {
+                            t.on_surface_muted
+                        })
+                        .child("Auto"),
+                ),
+        );
+
         if desktop_sources.is_empty() {
             devices_body = devices_body.child(
                 div()
@@ -415,8 +496,7 @@ pub fn render_audio_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
             );
         } else {
             for (idx, src) in desktop_sources.iter().enumerate() {
-                let selected = cfg.desktop_audio_device == src.name
-                    || (cfg.desktop_audio_device.is_empty() && idx == 0);
+                let selected = cfg.desktop_audio_device == src.name;
                 let name_clone = src.name.clone();
                 devices_body = devices_body.child(
                     div()
@@ -487,12 +567,14 @@ pub fn render_audio_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                                 .bg(t.surface_high)
                                 .text_xs()
                                 .font_family(FONT_MONO)
-                                .text_color(if t.is_light {
+                                .text_color(if src.is_default {
+                                    t.primary
+                                } else if t.is_light {
                                     t.on_amber_container
                                 } else {
                                     t.amber
                                 })
-                                .child("Desktop"),
+                                .child(if src.is_default { "Active" } else { "Desktop" }),
                         ),
                 );
             }

@@ -231,12 +231,15 @@ impl StudioView {
         if store.current.audio && store.current.audio_mode == AudioCaptureMode::Muted {
             let is_mon = store.current.audio_device.ends_with(".monitor");
             store.current.audio_mode = if is_mon {
-                store.current.desktop_audio_device = store.current.audio_device.clone();
                 AudioCaptureMode::Desktop
             } else {
                 store.current.mic_audio_device = store.current.audio_device.clone();
                 AudioCaptureMode::Mic
             };
+        }
+        // Migrate unpinned auto-filled desktop devices to Auto (Active System Output).
+        if !store.current.desktop_audio_pinned {
+            store.current.desktop_audio_device.clear();
         }
         store.current.sync_audio_from_mode(&probe.audio_sources);
 
@@ -321,6 +324,7 @@ impl StudioView {
                     let auto_mins = view.store.appearance.auto_stop_minutes;
                     if auto_mins > 0
                         && view.process.state() == RecordingState::Recording
+                        && !view.process.is_vcam_running()
                         && view.process.elapsed_secs() >= (auto_mins as u64) * 60
                     {
                         view.stop_recording();
@@ -523,6 +527,9 @@ impl StudioView {
                         view.probe.audio_sources.len(),
                     ));
                 }
+                view.store
+                    .current
+                    .sync_audio_from_mode(&view.probe.audio_sources);
                 let target = compute_preview_target(
                     &view.store.current,
                     view.preview_enabled,
@@ -711,6 +718,7 @@ impl StudioView {
     }
 
     pub fn select_desktop_audio(&mut self, device: String, cx: &mut Context<Self>) {
+        self.store.current.desktop_audio_pinned = !device.trim().is_empty();
         self.store.current.desktop_audio_device = device;
         if !matches!(
             self.store.current.audio_mode,
@@ -898,7 +906,7 @@ impl StudioView {
         self.runtime_error = None;
         self.countdown_remaining = None;
         self.countdown_deadline = None;
-        let cam_arg = if self.store.camera.enabled && self.camera_capture.is_active() {
+        let cam_arg = if self.store.camera.enabled && self.camera_capture.is_streaming() {
             Some((self.camera_capture.clone(), self.store.camera.clone()))
         } else {
             None
@@ -1306,15 +1314,26 @@ impl StudioView {
             FieldId::HistorySeconds => sanitize_uint(&mut self.store.current.history_seconds, 5),
             FieldId::AudioDevice => {
                 let dev = self.store.current.audio_device.trim().to_string();
-                if !dev.is_empty() && self.store.current.audio_mode == AudioCaptureMode::Muted {
-                    self.store.current.audio = true;
-                    if dev.ends_with(".monitor") {
-                        self.store.current.audio_mode = AudioCaptureMode::Desktop;
+                match self.store.current.audio_mode {
+                    AudioCaptureMode::Muted if !dev.is_empty() => {
+                        self.store.current.audio = true;
+                        if dev.ends_with(".monitor") {
+                            self.store.current.audio_mode = AudioCaptureMode::Desktop;
+                            self.store.current.desktop_audio_device = dev;
+                            self.store.current.desktop_audio_pinned = true;
+                        } else {
+                            self.store.current.audio_mode = AudioCaptureMode::Mic;
+                            self.store.current.mic_audio_device = dev;
+                        }
+                    }
+                    AudioCaptureMode::Desktop => {
+                        self.store.current.desktop_audio_pinned = !dev.is_empty();
                         self.store.current.desktop_audio_device = dev;
-                    } else {
-                        self.store.current.audio_mode = AudioCaptureMode::Mic;
+                    }
+                    AudioCaptureMode::Mic => {
                         self.store.current.mic_audio_device = dev;
                     }
+                    _ => {}
                 }
             }
             _ => {}
