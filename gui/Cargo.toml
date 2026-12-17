@@ -2,7 +2,7 @@
 name = "wl-screenrec-gui"
 version = "0.1.0"
 edition = "2024"
-authors = ["rry0ku <ishmeetsingharora07@gmail.com>"]
+authors = ["rry0ku"]
 description = "Native GPUI studio frontend for wl-screenrec"
 repository = "https://github.com/rry0ku/wl-screenrec"
 license-file = "../LICENSE"

@@ -1,4 +1,4 @@
-# Maintainer: rry0ku <ishmeetsingharora07@gmail.com>
+# Maintainer: rry0ku
 pkgname=wl-screenrec-studio
 pkgver=0.1.0
 pkgrel=1
@@ -16,6 +16,10 @@ depends=(
   'wayland'
   'vulkan-icd-loader'
   'fontconfig'
+  'slurp'
+  'libpulse'
+  'libnotify'
+  'xdg-utils'
 )
 makedepends=(
   'rust'
@@ -25,9 +29,8 @@ makedepends=(
   'vulkan-headers'
 )
 optdepends=(
-  'slurp: interactive region selection'
-  'pipewire-pulse: desktop, microphone, and per-app audio capture'
-  'libnotify: desktop recording notifications'
+  'pipewire: native per-app audio linking via pw-link'
+  'pipewire-pulse: desktop, microphone, and per-app audio mixing'
   'v4l2loopback-dkms: virtual camera streaming (--ffmpeg-muxer v4l2)'
 )
 provides=('wl-screenrec' 'wl-screenrec-gui')

@@ -94,7 +94,7 @@ Your Wayland compositor must expose:
 ### GPU & Runtime Dependencies
 - **VAAPI Encode Support:** Tested on Intel iGPUs and AMD Radeon GPUs.[^1] (Software encoding via `--no-hw` is available as a fallback.)
 - **FFmpeg 6 or newer** (`libavcodec`, `libavformat`, `libavutil`, `libavfilter`, `libavdevice`, `libswscale`).
-- **Optional Runtime Tools (for GUI extras):** `slurp` (interactive region picking), `ffmpeg` CLI (webcam overlay compositing), `pactl` / `pw-link` (desktop, mic, and per-app audio), `notify-send` (desktop notifications), `v4l2loopback` (virtual camera output).
+- **GUI Runtime Essentials (auto-installed by all distro packages):** `slurp` (region selection), `ffmpeg` / `ffprobe` (webcam overlay & compositing), `pactl` (audio routing), `notify-send` (desktop notifications), and `xdg-open` (play/open recordings). Optional extras: `pw-link` (PipeWire native per-app audio linking) and `v4l2loopback` (virtual camera streaming).
 
 [^1]: Mesa VAAPI (used by Radeon GPUs) does not support rotated/transformed outputs, so hardware capture will not work on displays with a Wayland transform applied.
 
@@ -104,7 +104,7 @@ Your Wayland compositor must expose:
 
 ### Prebuilt Release Packages (Recommended)
 
-Every tagged release (`v0.1.0` and onward) builds and publishes installable packages (bundling both `wl-screenrec-gui` and the `wl-screenrec` CLI backend, plus the `.desktop` entry, transparent HD PNG icons, shell completions, and `SHA256SUMS.txt`) via GitHub Actions on the [Releases page](https://github.com/rry0ku/wl-screenrec/releases):
+Every tagged release (`v0.1.0` and onward) builds and publishes installable packages (bundling both `wl-screenrec-gui` and the `wl-screenrec` CLI backend, plus the `.desktop` entry, transparent HD PNG icons, shell completions, and `SHA256SUMS.txt`) via GitHub Actions on the [Releases page](https://github.com/rry0ku/wl-screenrec/releases). All native packages automatically pull `slurp`, `ffmpeg`/`ffprobe`, `pactl`, `notify-send`, `xdg-open`, and required Wayland/Vulkan libraries:
 
 | Distro | Package Format | Install Command |
 | --- | --- | --- |

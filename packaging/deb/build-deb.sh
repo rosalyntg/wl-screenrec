@@ -58,7 +58,7 @@ if command -v dpkg-shlibdeps >/dev/null 2>&1; then
 Source: wl-screenrec
 Section: video
 Priority: optional
-Maintainer: rry0ku <ishmeetsingharora07@gmail.com>
+Maintainer: rry0ku <rry0ku@users.noreply.github.com>
 
 Package: wl-screenrec
 Architecture: $ARCH
@@ -71,9 +71,9 @@ if [ -z "$SHLIB_DEPS" ]; then
   SHLIB_DEPS="libdrm2, libxkbcommon0, libxkbcommon-x11-0, libxcb1, libxcb-xkb1"
 fi
 
-# Append runtime dlopen dependencies (Wayland, Vulkan, Fontconfig) without duplicates
+# Append runtime dlopen libs and essential GUI CLI tools without duplicates
 EXTRA_DEPS=()
-for dep in libwayland-client0 libvulkan1 libfontconfig1; do
+for dep in libwayland-client0 libvulkan1 libfontconfig1 slurp ffmpeg pulseaudio-utils libnotify-bin xdg-utils; do
   case ", ${SHLIB_DEPS}," in
     *", ${dep}"*) ;;
     *) EXTRA_DEPS+=("$dep") ;;
@@ -96,8 +96,8 @@ Priority: optional
 Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_SIZE}
 Depends: ${DEPENDS}
-Recommends: slurp, ffmpeg, pipewire-pulse | pulseaudio-utils, libnotify-bin
-Maintainer: rry0ku <ishmeetsingharora07@gmail.com>
+Recommends: pipewire-bin, pipewire-pulse, v4l2loopback-dkms
+Maintainer: rry0ku <rry0ku@users.noreply.github.com>
 Homepage: https://github.com/rry0ku/wl-screenrec
 Description: High-performance Wayland screen recorder with native GPUI GUI
  WL ScreenRec pairs the zero-copy DMA-BUF and VAAPI wl-screenrec backend

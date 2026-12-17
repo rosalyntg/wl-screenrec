@@ -8,8 +8,23 @@ Summary:        High-performance DMA-BUF Wayland screen recorder with native GPU
 License:        Apache-2.0
 URL:            https://github.com/rry0ku/wl-screenrec
 Provides:       wl-screenrec-gui = %{version}-%{release}
-Recommends:     slurp
-Recommends:     libnotify
+Requires:       slurp
+Requires:       xdg-utils
+Requires:       /usr/bin/ffmpeg
+Requires:       /usr/bin/ffprobe
+Requires:       /usr/bin/pactl
+Requires:       /usr/bin/notify-send
+%if 0%{?suse_version}
+Requires:       libwayland-client0
+Requires:       libvulkan1
+Requires:       libfontconfig1
+Recommends:     pipewire-tools
+%else
+Requires:       libwayland-client
+Requires:       vulkan-loader
+Requires:       fontconfig
+Recommends:     pipewire-utils
+%endif
 
 %description
 WL ScreenRec combines the zero-copy DMA-BUF and VAAPI wl-screenrec recorder
@@ -76,5 +91,5 @@ fi
 %{_datadir}/fish/vendor_completions.d/wl-screenrec.fish
 
 %changelog
-* Thu Dec 17 2026 rry0ku <ishmeetsingharora07@gmail.com> - 0.1.0-1
+* Thu Dec 17 2026 rry0ku <rry0ku@users.noreply.github.com> - 0.1.0-1
 - Initial WL ScreenRec v0.1.0 release with GPUI studio GUI and wl-screenrec backend.

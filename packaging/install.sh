@@ -107,4 +107,17 @@ if command -v ldd >/dev/null 2>&1; then
   fi
 fi
 
+# Check essential GUI runtime tools and notify if any are missing on the host
+MISSING_TOOLS=()
+for tool in slurp ffmpeg ffprobe pactl notify-send xdg-open; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    MISSING_TOOLS+=("$tool")
+  fi
+done
+if [ "${#MISSING_TOOLS[@]}" -gt 0 ]; then
+  echo "" >&2
+  echo "Note: missing runtime tool(s) for full GUI features: ${MISSING_TOOLS[*]}" >&2
+  echo "Install them with your distro package manager (or use the native .pkg.tar.zst/.deb/.rpm package)." >&2
+fi
+
 echo "Run: wl-screenrec-gui (GUI) or wl-screenrec (CLI)"
