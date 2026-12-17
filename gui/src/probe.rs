@@ -171,14 +171,20 @@ fn normalize_desktop_env(
                 "COSMIC",
                 "Hyprland",
                 "sway",
+                "SwayFX",
                 "niri",
                 "labwc",
                 "wayfire",
                 "river",
+                "miracle",
                 "XFCE",
                 "X-Cinnamon",
+                "Budgie",
+                "Pantheon",
+                "Deepin",
                 "MATE",
                 "LXQt",
+                "Enlightenment",
             ];
             for &known in KNOWN {
                 if parts.iter().any(|p| p.eq_ignore_ascii_case(known)) {

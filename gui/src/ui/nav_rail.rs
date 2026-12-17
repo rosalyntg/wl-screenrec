@@ -183,10 +183,8 @@ pub fn render_nav_rail(view: &StudioView, cx: &mut Context<StudioView>) -> impl 
                 .w(t.s(44.0))
                 .h(t.s(44.0))
                 .rounded_full()
-                .bg(t.surface_card)
-                .border_1()
-                .border_color(t.outline_subtle)
-                .hover(move |s| s.bg(t.surface_hover))
+                .bg(t.secondary_container)
+                .hover(move |s| s.bg(t.secondary_container_hover))
                 .active(|s| s.opacity(0.82))
                 .cursor_pointer()
                 .tooltip(widgets::tip(
@@ -204,10 +202,9 @@ pub fn render_nav_rail(view: &StudioView, cx: &mut Context<StudioView>) -> impl 
                     let next = this.store.appearance.theme.next();
                     this.store.appearance.theme = next;
                     this.persist();
-                    this.status_notice = Some(format!("Theme: {}", next.label()));
                     cx.notify();
                 }))
-                .child(theme_icon.render(t.icon(18.0), t.primary)),
+                .child(theme_icon.render(t.icon(18.0), t.on_secondary_container)),
         )
         .child(
             div()
@@ -243,17 +240,11 @@ pub fn render_nav_rail(view: &StudioView, cx: &mut Context<StudioView>) -> impl 
         .id("rail-brand-home")
         .w(t.s(42.0))
         .h(t.s(42.0))
-        .rounded(px(14.0))
+        .rounded(if is_live { px(12.0) } else { px(999.0) })
         .bg(if is_live {
             t.record_container
         } else {
             t.surface_card
-        })
-        .border_1()
-        .border_color(if is_live {
-            t.record
-        } else {
-            t.outline_subtle
         })
         .hover(move |s| {
             s.bg(if is_live {
@@ -261,7 +252,6 @@ pub fn render_nav_rail(view: &StudioView, cx: &mut Context<StudioView>) -> impl 
             } else {
                 t.surface_hover
             })
-            .border_color(if is_live { t.record } else { t.outline })
         })
         .active(|s| s.opacity(0.84))
         .cursor_pointer()
@@ -281,9 +271,7 @@ pub fn render_nav_rail(view: &StudioView, cx: &mut Context<StudioView>) -> impl 
         .flex_shrink_0()
         .w(px(rail_w))
         .h_full()
-        .bg(t.bg_oled)
-        .border_r_1()
-        .border_color(t.outline_subtle)
+        .bg(t.surface_low)
         .flex()
         .flex_col()
         .items_center()

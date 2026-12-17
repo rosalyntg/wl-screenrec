@@ -41,44 +41,46 @@ pub fn render_replay_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
                 .child("sec"),
         )
         .child(
-            widgets::m3_chip(t, "hist-10", "10s", cfg.history_seconds == "10").on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.store.current.history_seconds = "10".into();
-                    this.store.current.history_enabled = true;
-                    this.persist();
-                    cx.notify();
-                }),
-            ),
-        )
-        .child(
-            widgets::m3_chip(t, "hist-30", "30s", cfg.history_seconds == "30").on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.store.current.history_seconds = "30".into();
-                    this.store.current.history_enabled = true;
-                    this.persist();
-                    cx.notify();
-                }),
-            ),
-        )
-        .child(
-            widgets::m3_chip(t, "hist-60", "60s", cfg.history_seconds == "60").on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.store.current.history_seconds = "60".into();
-                    this.store.current.history_enabled = true;
-                    this.persist();
-                    cx.notify();
-                }),
-            ),
-        )
-        .child(
-            widgets::m3_chip(t, "hist-120", "120s", cfg.history_seconds == "120").on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.store.current.history_seconds = "120".into();
-                    this.store.current.history_enabled = true;
-                    this.persist();
-                    cx.notify();
-                }),
-            ),
+            widgets::m3_segmented_track(t)
+                .child(
+                    widgets::m3_segment(t, "hist-10", "10s", cfg.history_seconds == "10").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.store.current.history_seconds = "10".into();
+                            this.store.current.history_enabled = true;
+                            this.persist();
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    widgets::m3_segment(t, "hist-30", "30s", cfg.history_seconds == "30").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.store.current.history_seconds = "30".into();
+                            this.store.current.history_enabled = true;
+                            this.persist();
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    widgets::m3_segment(t, "hist-60", "60s", cfg.history_seconds == "60").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.store.current.history_seconds = "60".into();
+                            this.store.current.history_enabled = true;
+                            this.persist();
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .child(
+                    widgets::m3_segment(t, "hist-120", "120s", cfg.history_seconds == "120")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.current.history_seconds = "120".into();
+                            this.store.current.history_enabled = true;
+                            this.persist();
+                            cx.notify();
+                        })),
+                ),
         );
 
     let config_card = widgets::m3_card(
@@ -110,11 +112,11 @@ pub fn render_replay_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
         RecordingState::Idle => (
             t.on_surface_variant,
             "Idle: Not Buffering",
-            "Enable History Mode and press Start Replay Buffer in the bottom bar. Nothing is written to disk until SIGUSR1 is sent.",
+            "Press Replay (F10) in the bottom bar or system tray to start buffering. Nothing is written to disk until SIGUSR1 is sent.",
             false,
         ),
         RecordingState::BufferingHistory => (
-            t.amber,
+            t.primary,
             "Buffering in Memory",
             "Rolling ring buffer is active. Press Save Replay (SIGUSR1) below or press F10 to write the buffered clip to disk and continue recording.",
             true,
@@ -126,13 +128,13 @@ pub fn render_replay_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
             true,
         ),
         RecordingState::Stopping => (
-            t.amber,
+            t.primary,
             "Finalizing Output File",
             "Waiting for wl-screenrec to flush encoders and write the container trailer.",
             true,
         ),
         RecordingState::Compositing => (
-            t.amber,
+            t.primary,
             "Compositing Camera Overlay",
             "Merging the synced webcam overlay into the final video file.",
             true,
@@ -153,12 +155,14 @@ pub fn render_replay_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
     );
 
     let mut live_body = div()
+        .mx(t.pad(10.0))
+        .px(t.pad(14.0))
+        .py(t.pad(14.0))
+        .rounded(px(16.0))
+        .bg(t.surface_low)
         .flex()
         .flex_col()
         .gap(t.gap(12.0))
-        .p(t.pad(18.0))
-        .border_t_1()
-        .border_color(t.outline_subtle)
         .child(header_row)
         .child(div().text_xs().text_color(t.on_surface_variant).child(desc));
 

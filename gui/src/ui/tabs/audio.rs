@@ -19,8 +19,9 @@ pub fn render_audio_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
         .min_w_0()
         .flex()
         .flex_wrap()
-        .gap(t.gap(10.0))
-        .p(t.pad(16.0));
+        .gap(t.gap(8.0))
+        .px(t.pad(10.0))
+        .pb(t.pad(4.0));
 
     for (idx, &mode) in AudioCaptureMode::ALL.iter().enumerate() {
         let selected = cfg.audio_mode == mode;
@@ -36,17 +37,11 @@ pub fn render_audio_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                 .flex_1()
                 .min_w(t.s(155.0))
                 .p(t.pad(12.0))
-                .rounded(px(14.0))
+                .rounded(px(16.0))
                 .bg(if selected {
                     t.primary_container
                 } else {
                     t.surface_low
-                })
-                .border_1()
-                .border_color(if selected {
-                    t.primary
-                } else {
-                    t.outline_subtle
                 })
                 .hover(move |s| {
                     s.bg(if selected {
@@ -54,7 +49,6 @@ pub fn render_audio_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                     } else {
                         t.surface_hover
                     })
-                    .border_color(if selected { t.primary } else { t.outline })
                 })
                 .active(|s| s.opacity(0.86))
                 .cursor_pointer()
@@ -100,7 +94,8 @@ pub fn render_audio_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                                 })
                                 .child(mode.description()),
                         ),
-                ),
+                )
+                .children(selected.then(|| Icon::Check.render(t.icon(15.0), t.on_primary_container))),
         );
     }
 
@@ -122,9 +117,8 @@ pub fn render_audio_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
             .flex()
             .flex_col()
             .gap(t.gap(10.0))
-            .p(t.pad(16.0))
-            .border_t_1()
-            .border_color(t.outline_subtle);
+            .px(t.pad(12.0))
+            .pb(t.pad(4.0));
 
         app_body = app_body.child(
             div()
@@ -136,13 +130,9 @@ pub fn render_audio_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                 .justify_between()
                 .gap(px(8.0))
                 .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(6.0))
+                    widgets::m3_segmented_track(t)
                         .child(
-                            widgets::m3_chip(
+                            widgets::m3_segment(
                                 t,
                                 "aud-apps-all",
                                 "All Desktop Apps",
@@ -158,7 +148,7 @@ pub fn render_audio_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                             })),
                         )
                         .child(
-                            widgets::m3_chip(
+                            widgets::m3_segment(
                                 t,
                                 "aud-apps-sel",
                                 format!("Selected Apps Only ({})", cfg.selected_audio_apps.len()),
@@ -180,12 +170,11 @@ pub fn render_audio_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                         .items_center()
                         .gap(px(6.0))
                         .child(
-                            widgets::m3_button(
+                            widgets::m3_tonal_pill(
                                 t,
                                 "aud-scan-apps",
                                 "Scan Active Apps",
                                 Some(Icon::Refresh),
-                                false,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.refresh_audio_apps_async(cx);
@@ -364,9 +353,8 @@ pub fn render_audio_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
         .flex()
         .flex_col()
         .gap(t.gap(10.0))
-        .p(t.pad(16.0))
-        .border_t_1()
-        .border_color(t.outline_subtle);
+        .px(t.pad(12.0))
+        .pb(t.pad(4.0));
 
     devices_body = devices_body.child(
         div()
@@ -767,10 +755,10 @@ pub fn render_audio_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
     )
     .child(devices_body);
 
-    let mut codec_chips = div().flex().flex_wrap().items_center().gap(px(6.0));
+    let mut codec_chips = widgets::m3_segmented_track(t).bg(t.surface_card);
     for (idx, &codec) in AudioCodec::ALL.iter().enumerate() {
         codec_chips = codec_chips.child(
-            widgets::m3_chip(t, ("aud-codec", idx), codec.label(), cfg.audio_codec == codec)
+            widgets::m3_segment(t, ("aud-codec", idx), codec.label(), cfg.audio_codec == codec)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.store.current.audio_codec = codec;
                     this.persist();
@@ -779,10 +767,10 @@ pub fn render_audio_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
         );
     }
 
-    let mut unit_chips = div().flex().items_center().gap(px(4.0));
+    let mut unit_chips = widgets::m3_segmented_track(t).bg(t.surface_card);
     for (idx, &unit) in [SizeUnit::KB, SizeUnit::MB].iter().enumerate() {
         unit_chips = unit_chips.child(
-            widgets::m3_chip(
+            widgets::m3_segment(
                 t,
                 ("abit-unit", idx),
                 unit.label(),

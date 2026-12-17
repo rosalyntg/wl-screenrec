@@ -14,13 +14,10 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
     let t = view.theme();
     let cfg = &view.store.current;
 
-    let mode_control = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(6.0))
+    let mode_control = widgets::m3_segmented_track(t)
+        .bg(t.surface_card)
         .child(
-            widgets::m3_chip(
+            widgets::m3_segment(
                 t,
                 "adv-mode-disp",
                 "Full Display (-o)",
@@ -37,7 +34,7 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
             })),
         )
         .child(
-            widgets::m3_chip(
+            widgets::m3_segment(
                 t,
                 "adv-mode-reg",
                 "Region (-g)",
@@ -70,13 +67,13 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
         let mut display_grid = div()
             .flex()
             .flex_col()
-            .gap(t.gap(8.0))
-            .p(t.pad(16.0))
-            .border_t_1()
-            .border_color(t.outline_subtle);
+            .gap(t.gap(10.0))
+            .px(t.pad(10.0))
+            .pt(t.pad(6.0));
 
         display_grid = display_grid.child(
             div()
+                .px(px(4.0))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -88,11 +85,11 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
                         .child(if view.is_probing {
                             "Probing Wayland outputs...".to_string()
                         } else {
-                            format!("Detected Wayland Outputs ({})", view.probe.displays.len())
+                            format!("DETECTED OUTPUTS ({})", view.probe.displays.len())
                         }),
                 )
                 .child(
-                    widgets::m3_button(t, "refresh-displays", "Refresh", Some(Icon::Refresh), false)
+                    widgets::m3_tonal_pill(t, "refresh-displays", "Refresh", Some(Icon::Refresh))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.refresh_probe_async(cx);
                         })),
@@ -103,18 +100,16 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
             display_grid = display_grid.child(widgets::callout_strip(t, false, err.clone()));
         }
 
+        let disp_total = 1 + view.probe.displays.len();
+        let mut disp_group = div().flex().flex_col().gap(px(3.0));
         let auto_selected = cfg.output.is_empty();
-        display_grid = display_grid.child(
-            div()
-                .id("disp-auto")
+        disp_group = disp_group.child(
+            widgets::grouped_stateful_corners(div().id("disp-auto"), 0, disp_total)
                 .flex()
                 .items_center()
                 .justify_between()
                 .px(t.pad(14.0))
                 .py(t.pad(10.0))
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(if auto_selected { t.primary } else { t.surface_low })
                 .bg(if auto_selected {
                     t.primary_container
                 } else {
@@ -170,72 +165,73 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
         for (idx, disp) in view.probe.displays.iter().enumerate() {
             let selected = cfg.output == disp.name;
             let disp_name = disp.name.clone();
-            display_grid = display_grid.child(
-                div()
-                    .id(("disp-item", idx))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .px(t.pad(14.0))
-                    .py(t.pad(10.0))
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(if selected { t.primary } else { t.surface_low })
-                    .bg(if selected {
-                        t.primary_container
+            disp_group = disp_group.child(
+                widgets::grouped_stateful_corners(
+                    div().id(("disp-item", idx)),
+                    idx + 1,
+                    disp_total,
+                )
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .px(t.pad(14.0))
+                .py(t.pad(10.0))
+                .bg(if selected {
+                    t.primary_container
+                } else {
+                    t.surface_low
+                })
+                .hover(move |s| {
+                    s.bg(if selected {
+                        t.primary_container_hover
                     } else {
-                        t.surface_low
+                        t.surface_hover
                     })
-                    .hover(move |s| {
-                        s.bg(if selected {
-                            t.primary_container_hover
+                })
+                .active(|s| s.opacity(0.85))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store.current.output = disp_name.clone();
+                    if let Some(max_hz) = this
+                        .store
+                        .current
+                        .clamp_max_fps_to_display(&this.probe.displays)
+                    {
+                        this.status_notice =
+                            Some(format!("Adjusted Max FPS to display limit ({max_hz} Hz)"));
+                    }
+                    this.persist();
+                    this.sync_preview_target();
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_family(FONT_MONO)
+                        .text_color(if selected {
+                            t.on_primary_container
                         } else {
-                            t.surface_hover
+                            t.on_surface
                         })
-                    })
-                    .active(|s| s.opacity(0.85))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.store.current.output = disp_name.clone();
-                        if let Some(max_hz) = this
-                            .store
-                            .current
-                            .clamp_max_fps_to_display(&this.probe.displays)
-                        {
-                            this.status_notice =
-                                Some(format!("Adjusted Max FPS to display limit ({max_hz} Hz)"));
-                        }
-                        this.persist();
-                        this.sync_preview_target();
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .font_family(FONT_MONO)
-                            .text_color(if selected {
-                                t.on_primary_container
-                            } else {
-                                t.on_surface
-                            })
-                            .child(disp.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_family(FONT_MONO)
-                            .text_color(if selected {
-                                t.on_primary_container
-                            } else {
-                                t.on_surface_variant
-                            })
-                            .child(disp.summary()),
-                    ),
+                        .child(disp.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_family(FONT_MONO)
+                        .text_color(if selected {
+                            t.on_primary_container
+                        } else {
+                            t.on_surface_variant
+                        })
+                        .child(disp.summary()),
+                ),
             );
         }
+        display_grid = display_grid.child(disp_group);
 
         display_grid = display_grid.child(
             div()
@@ -309,10 +305,10 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
             ));
     }
 
-    let mut backend_chips = div().flex().flex_wrap().items_center().gap(px(6.0));
+    let mut backend_chips = widgets::m3_segmented_track(t).bg(t.surface_card);
     for (idx, &backend) in CaptureBackend::ALL.iter().enumerate() {
         backend_chips = backend_chips.child(
-            widgets::m3_chip(
+            widgets::m3_segment(
                 t,
                 ("cap-backend", idx),
                 backend.label(),

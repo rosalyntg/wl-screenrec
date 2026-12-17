@@ -320,16 +320,63 @@ fn pactl_load_module(args: &[&str]) -> Result<String> {
     Ok(id)
 }
 
+fn send_notification_dbus(title: &str, body: &str, icon: &str) -> bool {
+    let Ok(conn) = zbus::blocking::Connection::session() else {
+        return false;
+    };
+    let actions: Vec<&str> = Vec::new();
+    let mut hints: std::collections::HashMap<&str, zbus::zvariant::Value<'_>> =
+        std::collections::HashMap::new();
+    let _ = hints.insert("desktop-entry", zbus::zvariant::Value::from("wl-screenrec-gui"));
+    let _ = hints.insert("category", zbus::zvariant::Value::from("transfer.complete"));
+
+    conn.call_method(
+        Some("org.freedesktop.Notifications"),
+        "/org/freedesktop/Notifications",
+        Some("org.freedesktop.Notifications"),
+        "Notify",
+        &(
+            "WL ScreenRec",
+            0u32,
+            icon,
+            title,
+            body,
+            actions,
+            hints,
+            -1i32,
+        ),
+    )
+    .is_ok()
+}
+
 pub fn send_desktop_notification(title: &str, body: &str) {
+    let title = title.to_string();
+    let body = body.to_string();
     let icon_arg = crate::installed_logo_path()
         .filter(|p| p.exists())
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "wl-screenrec-gui".into());
-    let _ = Command::new("notify-send")
-        .args(["-a", "WL ScreenRec", "-i", &icon_arg, title, body])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+
+    // Run on a helper thread so a slow/absent notification daemon never stalls the UI.
+    thread::spawn(move || {
+        if send_notification_dbus(&title, &body, &icon_arg) {
+            return;
+        }
+        let _ = Command::new("notify-send")
+            .args([
+                "-a",
+                "WL ScreenRec",
+                "-i",
+                &icon_arg,
+                "-h",
+                "string:desktop-entry:wl-screenrec-gui",
+                &title,
+                &body,
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    });
 }
 
 pub fn open_with_xdg(path: &str) {
@@ -341,6 +388,9 @@ pub fn open_with_xdg(path: &str) {
             ("gio", &["open", target.as_str()]),
             ("kioclient", &["exec", target.as_str()]),
             ("kioclient5", &["exec", target.as_str()]),
+            ("kde-open", &[target.as_str()]),
+            ("kde-open5", &[target.as_str()]),
+            ("gnome-open", &[target.as_str()]),
         ];
         for (bin, args) in candidates {
             let started = Instant::now();

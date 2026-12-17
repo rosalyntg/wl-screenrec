@@ -15,7 +15,7 @@ pub fn render_logs_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl 
     let t = view.theme();
     let cfg = &view.store.current;
 
-    let mut verb_chips = div().flex().flex_wrap().items_center().gap(px(6.0));
+    let mut verb_chips = widgets::m3_segmented_track(t).bg(t.surface_card);
     let levels = [
         (0u8, "Warn (0)"),
         (1u8, "-v Info"),
@@ -25,13 +25,13 @@ pub fn render_logs_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl 
     for (idx, (val, label)) in levels.iter().enumerate() {
         let v = *val;
         verb_chips = verb_chips.child(
-            widgets::m3_chip(t, ("verb-lvl", idx), *label, cfg.verbose == v).on_click(cx.listener(
-                move |this, _, _, cx| {
+            widgets::m3_segment(t, ("verb-lvl", idx), *label, cfg.verbose == v).on_click(
+                cx.listener(move |this, _, _, cx| {
                     this.store.current.verbose = v;
                     this.persist();
                     cx.notify();
-                },
-            )),
+                }),
+            ),
         );
     }
 
@@ -92,9 +92,11 @@ pub fn render_logs_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl 
     )
     .child(
         div()
-            .p(t.pad(16.0))
-            .border_t_1()
-            .border_color(t.outline_subtle)
+            .mx(t.pad(10.0))
+            .px(t.pad(14.0))
+            .py(t.pad(12.0))
+            .rounded(px(16.0))
+            .bg(t.surface_low)
             .flex()
             .flex_wrap()
             .items_center()
@@ -103,11 +105,9 @@ pub fn render_logs_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl 
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(200.0))
                     .p(t.pad(12.0))
                     .bg(t.bg_oled)
-                    .border_1()
-                    .border_color(t.outline_subtle)
                     .rounded(px(12.0))
                     .overflow_hidden()
                     .text_xs()
@@ -116,7 +116,7 @@ pub fn render_logs_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl 
                     .child(preview_cmd),
             )
             .child(
-                widgets::m3_button(t, "copy-cli", "Copy CLI", Some(Icon::Copy), false)
+                widgets::m3_button(t, "copy-cli", "Copy CLI", Some(Icon::Copy), true)
                     .tooltip(widgets::tip(
                         t,
                         "Copy the exact wl-screenrec command to your clipboard",
@@ -205,34 +205,62 @@ pub fn render_logs_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl 
     )
     .child(
         div()
+            .mx(t.pad(10.0))
+            .p(t.pad(10.0))
+            .rounded(px(16.0))
+            .bg(t.surface_low)
             .flex()
-            .items_center()
-            .justify_end()
+            .flex_col()
             .gap(t.gap(8.0))
-            .px(t.pad(16.0))
-            .py(t.pad(10.0))
-            .border_t_1()
-            .border_b_1()
-            .border_color(t.outline_subtle)
             .child(
-                widgets::m3_button(t, "copy-logs", "Copy Logs", Some(Icon::Copy), false)
-                    .tooltip(widgets::tip(t, "Copy all console log lines to clipboard"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(logs_for_copy.clone()));
-                        this.status_notice = Some("Copied process logs to clipboard".into());
-                        cx.notify();
-                    })),
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.gap(8.0))
+                    .px(px(4.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(FONT_MONO)
+                            .text_color(t.on_surface_muted)
+                            .child("stdout & stderr stream"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                widgets::m3_button(
+                                    t,
+                                    "copy-logs",
+                                    "Copy Logs",
+                                    Some(Icon::Copy),
+                                    false,
+                                )
+                                .tooltip(widgets::tip(t, "Copy all console log lines to clipboard"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        logs_for_copy.clone(),
+                                    ));
+                                    this.status_notice =
+                                        Some("Copied process logs to clipboard".into());
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                widgets::m3_icon_button(t, "clear-logs", Icon::Delete, true)
+                                    .tooltip(widgets::tip(t, "Clear console output history"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.process.clear_logs();
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
             )
-            .child(
-                widgets::m3_button(t, "clear-logs", "Clear", Some(Icon::Delete), false)
-                    .tooltip(widgets::tip(t, "Clear console output history"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.process.clear_logs();
-                        cx.notify();
-                    })),
-            ),
-    )
-    .child(log_rows);
+            .child(log_rows.rounded(px(12.0))),
+    );
 
     let mut shell_btns = div().flex().flex_wrap().items_center().gap(px(6.0));
     for (idx, &shell) in CompletionShell::ALL.iter().enumerate() {
@@ -262,8 +290,8 @@ pub fn render_logs_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl 
         .flex()
         .flex_col()
         .gap(t.gap(14.0))
-        .child(diag_card)
         .child(cli_card)
         .child(console_card)
+        .child(diag_card)
         .child(comp_card)
 }

@@ -74,8 +74,6 @@ pub fn render_home_view(view: &StudioView, cx: &mut Context<StudioView>) -> impl
         .h(px(seg_h + 6.0))
         .p(px(3.0))
         .bg(t.surface_low)
-        .border_1()
-        .border_color(t.outline_subtle)
         .rounded_full()
         .flex()
         .items_center()
@@ -183,18 +181,12 @@ pub fn render_home_view(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                 .id("home-camera-overlay-toggle")
                 .flex_shrink_0()
                 .h(t.s(34.0))
-                .px(t.s(12.0))
-                .rounded_full()
+                .px(t.s(13.0))
+                .rounded(if cam_active { px(12.0) } else { px(999.0) })
                 .bg(if cam_active {
                     t.primary_container
                 } else {
                     t.surface_high
-                })
-                .border_1()
-                .border_color(if cam_active {
-                    t.primary_container
-                } else {
-                    t.outline_subtle
                 })
                 .hover(move |s| {
                     s.bg(if cam_active {
@@ -202,7 +194,6 @@ pub fn render_home_view(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                     } else {
                         t.surface_hover
                     })
-                    .border_color(if cam_active { t.primary } else { t.outline })
                 })
                 .active(|s| s.opacity(0.85))
                 .cursor_pointer()
@@ -246,15 +237,17 @@ pub fn render_home_view(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                 .id("home-preview-toggle")
                 .flex_shrink_0()
                 .h(t.s(34.0))
-                .px(t.s(12.0))
-                .rounded_full()
+                .px(t.s(13.0))
+                .rounded(if view.preview_enabled {
+                    px(999.0)
+                } else {
+                    px(12.0)
+                })
                 .bg(if view.preview_enabled {
                     t.surface_high
                 } else {
                     t.surface_low
                 })
-                .border_1()
-                .border_color(t.outline_subtle)
                 .hover(move |s| s.bg(t.surface_hover))
                 .active(|s| s.opacity(0.85))
                 .cursor_pointer()
@@ -288,6 +281,7 @@ pub fn render_home_view(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                     div()
                         .whitespace_nowrap()
                         .text_xs()
+                        .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(if view.preview_enabled {
                             t.on_surface
                         } else {
@@ -305,18 +299,16 @@ pub fn render_home_view(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                 .id("home-cursor-chip")
                 .flex_shrink_0()
                 .h(t.s(34.0))
-                .px(t.s(12.0))
-                .rounded_full()
+                .px(t.s(13.0))
+                .rounded(if cfg.cap_cursor {
+                    px(12.0)
+                } else {
+                    px(999.0)
+                })
                 .bg(if cfg.cap_cursor {
                     t.primary_container
                 } else {
                     t.surface_high
-                })
-                .border_1()
-                .border_color(if cfg.cap_cursor {
-                    t.primary_container
-                } else {
-                    t.outline_subtle
                 })
                 .hover(move |s| {
                     s.bg(if cfg.cap_cursor {
@@ -324,7 +316,6 @@ pub fn render_home_view(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                     } else {
                         t.surface_hover
                     })
-                    .border_color(if cfg.cap_cursor { t.primary } else { t.outline })
                 })
                 .active(|s| s.opacity(0.85))
                 .cursor_pointer()
@@ -353,6 +344,7 @@ pub fn render_home_view(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                     div()
                         .whitespace_nowrap()
                         .text_xs()
+                        .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(if cfg.cap_cursor {
                             t.on_primary_container
                         } else {
@@ -377,6 +369,7 @@ pub fn render_home_view(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                 Some(Icon::Videocam),
                 vcam_active,
             )
+            .rounded(if vcam_active { px(12.0) } else { px(999.0) })
             .tooltip(widgets::tip(
                 t,
                 "Stream your screen as a v4l2loopback virtual camera (--ffmpeg-muxer v4l2)",
@@ -402,8 +395,6 @@ pub fn render_home_view(view: &StudioView, cx: &mut Context<StudioView>) -> impl
         .min_w_0()
         .p(t.pad(18.0))
         .bg(t.surface_card)
-        .border_1()
-        .border_color(t.outline_subtle)
         .rounded(px(22.0))
         .flex()
         .flex_col()
@@ -1375,36 +1366,45 @@ fn render_source_selector_strip(
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(5.0))
+            .gap(px(8.0))
             .child(
-                widgets::m3_chip(t, "hq-12", "12M", is_12m)
-                    .tooltip(widgets::tip(t, "12 Mbps compact quality (~90 MB/min)"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.store.current.bitrate_value = "1.5".into();
-                        this.store.current.bitrate_unit = SizeUnit::MB;
-                        this.persist();
-                        cx.notify();
-                    })),
-            )
-            .child(
-                widgets::m3_chip(t, "hq-40", "40M", is_40m)
-                    .tooltip(widgets::tip(t, "40 Mbps balanced quality (~300 MB/min, default)"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.store.current.bitrate_value = "5".into();
-                        this.store.current.bitrate_unit = SizeUnit::MB;
-                        this.persist();
-                        cx.notify();
-                    })),
-            )
-            .child(
-                widgets::m3_chip(t, "hq-80", "80M", is_80m)
-                    .tooltip(widgets::tip(t, "80 Mbps studio high bitrate (~600 MB/min)"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.store.current.bitrate_value = "10".into();
-                        this.store.current.bitrate_unit = SizeUnit::MB;
-                        this.persist();
-                        cx.notify();
-                    })),
+                widgets::m3_segmented_track(t)
+                    .child(
+                        widgets::m3_segment(t, "hq-12", "12M", is_12m)
+                            .tooltip(widgets::tip(t, "12 Mbps compact quality (~90 MB/min)"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store.current.bitrate_value = "1.5".into();
+                                this.store.current.bitrate_unit = SizeUnit::MB;
+                                this.persist();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        widgets::m3_segment(t, "hq-40", "40M", is_40m)
+                            .tooltip(widgets::tip(
+                                t,
+                                "40 Mbps balanced quality (~300 MB/min, default)",
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store.current.bitrate_value = "5".into();
+                                this.store.current.bitrate_unit = SizeUnit::MB;
+                                this.persist();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        widgets::m3_segment(t, "hq-80", "80M", is_80m)
+                            .tooltip(widgets::tip(
+                                t,
+                                "80 Mbps studio high bitrate (~600 MB/min)",
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store.current.bitrate_value = "10".into();
+                                this.store.current.bitrate_unit = SizeUnit::MB;
+                                this.persist();
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(fps_chip);
 
@@ -1453,14 +1453,14 @@ fn render_camera_overlay_controls(
         );
     }
 
-    let mut shape_chips = div().flex().flex_wrap().items_center().gap(px(4.0));
+    let mut shape_chips = widgets::m3_segmented_track(t);
     for (idx, &shape) in CameraShape::ALL.iter().enumerate() {
         let shape_tip = match shape {
             CameraShape::Rounded => "16:9 widescreen webcam overlay",
             CameraShape::Circle => "1:1 circular alpha cutout in preview and recorded video",
         };
         shape_chips = shape_chips.child(
-            widgets::m3_chip(t, ("cam-shape", idx), shape.label(), cam.shape == shape)
+            widgets::m3_segment(t, ("cam-shape", idx), shape.label(), cam.shape == shape)
                 .tooltip(widgets::tip(t, shape_tip))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_camera_shape(shape, cx);
@@ -1572,46 +1572,46 @@ fn render_simple_audio_card(
     let t = view.theme();
     let cfg = &view.store.current;
 
-    let mut mode_bar = div()
-        .w_full()
-        .min_w_0()
-        .px(t.pad(14.0))
-        .pb(t.pad(10.0))
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(px(6.0));
+    let mut mode_track = widgets::m3_segmented_track(t).w_full();
     for (idx, &mode) in AudioCaptureMode::ALL.iter().enumerate() {
-        mode_bar = mode_bar.child(
-            widgets::m3_chip(t, ("home-aud-mode", idx), mode.label(), cfg.audio_mode == mode)
+        mode_track = mode_track.child(
+            widgets::m3_segment(t, ("home-aud-mode", idx), mode.label(), cfg.audio_mode == mode)
+                .flex_1()
+                .justify_center()
                 .tooltip(widgets::tip(t, mode.description()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_audio_mode(mode, cx);
                 })),
         );
     }
+    let mode_bar = div()
+        .w_full()
+        .min_w_0()
+        .px(t.pad(16.0))
+        .pb(t.pad(12.0))
+        .child(mode_track);
 
     let mut source_list = div()
         .id("home-audio-list")
-        .max_h(t.s(210.0))
+        .max_h(t.s(265.0))
         .overflow_y_scroll()
-        .px(t.pad(14.0))
-        .pb(t.pad(14.0))
+        .px(t.pad(16.0))
+        .pb(t.pad(16.0))
         .flex()
         .flex_col()
-        .gap(px(5.0));
+        .gap(t.gap(12.0));
 
     match cfg.audio_mode {
         AudioCaptureMode::Muted => {
             source_list = source_list.child(
                 div()
-                    .px(t.pad(12.0))
-                    .py(t.pad(10.0))
-                    .rounded(px(12.0))
+                    .px(t.pad(14.0))
+                    .py(t.pad(14.0))
+                    .rounded(px(16.0))
                     .bg(t.surface_low)
                     .text_xs()
                     .text_color(t.on_surface_muted)
-                    .child("Audio is muted. Choose Desktop, Mic, or Desktop + Mic above."),
+                    .child("Audio capture is off. Select Desktop, Mic, or Desktop + Mic above to record sound."),
             );
         }
         AudioCaptureMode::Desktop | AudioCaptureMode::Mic | AudioCaptureMode::DesktopAndMic => {
@@ -1625,84 +1625,143 @@ fn render_simple_audio_card(
             );
 
             if show_desk {
-                let app_filter_row = div()
-                    .pb(px(4.0))
+                let mut app_filter_box = div()
+                    .w_full()
+                    .min_w_0()
+                    .px(t.pad(14.0))
+                    .py(t.pad(11.0))
+                    .rounded(px(16.0))
+                    .bg(t.surface_low)
                     .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.0))
+                    .flex_col()
+                    .gap(t.gap(8.0))
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .flex()
                             .flex_wrap()
                             .items_center()
-                            .gap(px(5.0))
+                            .justify_between()
+                            .gap(px(8.0))
                             .child(
-                                widgets::m3_chip(
-                                    t,
-                                    "home-apps-all",
-                                    "All Apps",
-                                    !cfg.app_audio_filter,
-                                )
-                                .tooltip(widgets::tip(t, "Record audio from all desktop applications"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.current.app_audio_filter = false;
-                                    this.store
-                                        .current
-                                        .sync_audio_from_mode(&this.probe.audio_sources);
-                                    this.persist();
-                                    cx.notify();
-                                })),
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.0))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(t.on_surface)
+                                            .child("App Filter"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(t.on_surface_muted)
+                                            .child(if !cfg.app_audio_filter {
+                                                "Recording all desktop apps".to_string()
+                                            } else if cfg.selected_audio_apps.is_empty() {
+                                                "Select apps below to isolate".to_string()
+                                            } else {
+                                                format!(
+                                                    "{} app{} selected",
+                                                    cfg.selected_audio_apps.len(),
+                                                    if cfg.selected_audio_apps.len() == 1 {
+                                                        ""
+                                                    } else {
+                                                        "s"
+                                                    }
+                                                )
+                                            }),
+                                    ),
                             )
                             .child(
-                                widgets::m3_chip(
-                                    t,
-                                    "home-apps-pick",
-                                    format!("Pick Apps ({})", cfg.selected_audio_apps.len()),
-                                    cfg.app_audio_filter,
-                                )
-                                .tooltip(widgets::tip(
-                                    t,
-                                    "Record only selected active apps while your speakers keep playing everything normally",
-                                ))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.current.app_audio_filter = true;
-                                    this.store
-                                        .current
-                                        .sync_audio_from_mode(&this.probe.audio_sources);
-                                    this.persist();
-                                    cx.notify();
-                                })),
+                                widgets::m3_segmented_track(t)
+                                    .bg(t.surface_card)
+                                    .child(
+                                        widgets::m3_segment(
+                                            t,
+                                            "home-apps-all",
+                                            "All Apps",
+                                            !cfg.app_audio_filter,
+                                        )
+                                        .tooltip(widgets::tip(
+                                            t,
+                                            "Record audio from all desktop applications",
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.store.current.app_audio_filter = false;
+                                            this.store
+                                                .current
+                                                .sync_audio_from_mode(&this.probe.audio_sources);
+                                            this.persist();
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(
+                                        widgets::m3_segment(
+                                            t,
+                                            "home-apps-pick",
+                                            "Pick Apps",
+                                            cfg.app_audio_filter,
+                                        )
+                                        .tooltip(widgets::tip(
+                                            t,
+                                            "Record only selected active apps while your speakers keep playing everything normally",
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.store.current.app_audio_filter = true;
+                                            this.store
+                                                .current
+                                                .sync_audio_from_mode(&this.probe.audio_sources);
+                                            this.persist();
+                                            cx.notify();
+                                        })),
+                                    ),
                             ),
-                    )
-                    .child(
-                        widgets::m3_chip(t, "home-apps-scan", "Scan Apps", false)
+                    );
+
+                if cfg.app_audio_filter {
+                    let scan_row = div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .text_color(t.on_surface_muted)
+                                .child(if view.probe.active_audio_apps.is_empty() {
+                                    "No active audio apps found"
+                                } else {
+                                    "Tap apps to include:"
+                                }),
+                        )
+                        .child(
+                            widgets::m3_tonal_pill(
+                                t,
+                                "home-apps-scan",
+                                "Scan",
+                                Some(Icon::Refresh),
+                            )
                             .tooltip(widgets::tip(
                                 t,
-                                "Refresh the list of active applications currently outputting audio",
+                                "Refresh active applications currently playing audio",
                             ))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.refresh_audio_apps_async(cx);
                             })),
-                    );
-                source_list = source_list.child(app_filter_row);
-
-                if cfg.app_audio_filter {
-                    if view.probe.active_audio_apps.is_empty() {
-                        source_list = source_list.child(
-                            div()
-                                .px(t.pad(10.0))
-                                .py(t.pad(8.0))
-                                .rounded(px(10.0))
-                                .bg(t.surface_low)
-                                .text_xs()
-                                .font_family(FONT_MONO)
-                                .text_color(t.on_surface_muted)
-                                .child("No active audio apps detected. Play audio in an app and click Scan Apps."),
                         );
-                    } else {
-                        let mut app_chips = div().pb(px(4.0)).flex().flex_wrap().gap(px(6.0));
+                    app_filter_box = app_filter_box.child(scan_row);
+
+                    if !view.probe.active_audio_apps.is_empty() {
+                        let mut app_chips = div().flex().flex_wrap().gap(px(6.0));
                         for (idx, app) in view.probe.active_audio_apps.iter().enumerate() {
                             let checked = cfg
                                 .selected_audio_apps
@@ -1721,9 +1780,20 @@ fn render_simple_audio_card(
                                 })),
                             );
                         }
-                        source_list = source_list.child(app_chips);
+                        app_filter_box = app_filter_box.child(app_chips);
                     }
                 }
+
+                source_list = source_list.child(app_filter_box);
+
+                let monitor_sources: Vec<_> = view
+                    .probe
+                    .audio_sources
+                    .iter()
+                    .filter(|s| s.is_monitor)
+                    .collect();
+                let desk_total = 1 + monitor_sources.len();
+                let mut desk_group = div().flex().flex_col().gap(px(3.0));
 
                 let auto_desk_sel = cfg.desktop_audio_device.trim().is_empty();
                 let active_desk_label = crate::probe::preferred_desktop_monitor(
@@ -1732,25 +1802,107 @@ fn render_simple_audio_card(
                 )
                 .map(|s| format!("Auto ({})", s.description))
                 .unwrap_or_else(|| "Auto (Active System Output)".into());
-                source_list = source_list.child(
-                    div()
-                        .id("home-desk-auto")
-                        .px(t.pad(12.0))
-                        .py(t.pad(8.0))
-                        .rounded(px(12.0))
-                        .border_1()
-                        .border_color(if auto_desk_sel {
-                            t.primary_container
+                desk_group = desk_group.child(
+                    widgets::grouped_stateful_corners(
+                        div().id("home-desk-auto"),
+                        0,
+                        desk_total,
+                    )
+                    .px(t.pad(12.0))
+                    .py(t.pad(9.0))
+                    .bg(if auto_desk_sel {
+                        t.primary_container
+                    } else {
+                        t.surface_low
+                    })
+                    .hover(move |s| {
+                        s.bg(if auto_desk_sel {
+                            t.primary_container_hover
                         } else {
-                            t.surface_low
+                            t.surface_hover
                         })
-                        .bg(if auto_desk_sel {
+                    })
+                    .active(|s| s.opacity(0.85))
+                    .cursor_pointer()
+                    .tooltip(widgets::tip(
+                        t,
+                        "Automatically captures whichever speaker, Bluetooth headset, or USB output is currently active",
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.select_desktop_audio(String::new(), cx);
+                    }))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(Icon::VolumeUp.render(
+                                t.icon(15.0),
+                                if auto_desk_sel {
+                                    t.on_primary_container
+                                } else {
+                                    t.on_surface_variant
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_xs()
+                                    .font_weight(if auto_desk_sel {
+                                        gpui::FontWeight::MEDIUM
+                                    } else {
+                                        gpui::FontWeight::NORMAL
+                                    })
+                                    .text_color(if auto_desk_sel {
+                                        t.on_primary_container
+                                    } else {
+                                        t.on_surface
+                                    })
+                                    .child(active_desk_label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .font_family(FONT_MONO)
+                            .text_color(if auto_desk_sel {
+                                t.on_primary_container
+                            } else {
+                                t.on_surface_muted
+                            })
+                            .child("Auto"),
+                    ),
+                );
+
+                for (idx, src) in monitor_sources.into_iter().enumerate() {
+                    let sel = cfg.desktop_audio_device == src.name;
+                    let name = src.name.clone();
+                    let badge = if src.is_default { "Active" } else { "Desktop" };
+                    desk_group = desk_group.child(
+                        widgets::grouped_stateful_corners(
+                            div().id(("home-desk-src", idx)),
+                            idx + 1,
+                            desk_total,
+                        )
+                        .px(t.pad(12.0))
+                        .py(t.pad(9.0))
+                        .bg(if sel {
                             t.primary_container
                         } else {
                             t.surface_low
                         })
                         .hover(move |s| {
-                            s.bg(if auto_desk_sel {
+                            s.bg(if sel {
                                 t.primary_container_hover
                             } else {
                                 t.surface_hover
@@ -1758,12 +1910,8 @@ fn render_simple_audio_card(
                         })
                         .active(|s| s.opacity(0.85))
                         .cursor_pointer()
-                        .tooltip(widgets::tip(
-                            t,
-                            "Automatically captures whichever speaker, Bluetooth headset, or USB output is currently active",
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.select_desktop_audio(String::new(), cx);
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_desktop_audio(name.clone(), cx);
                         }))
                         .flex()
                         .items_center()
@@ -1778,7 +1926,7 @@ fn render_simple_audio_card(
                                 .gap(px(8.0))
                                 .child(Icon::VolumeUp.render(
                                     t.icon(15.0),
-                                    if auto_desk_sel {
+                                    if sel {
                                         t.on_primary_container
                                     } else {
                                         t.on_surface_variant
@@ -1791,17 +1939,12 @@ fn render_simple_audio_card(
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .text_xs()
-                                        .font_weight(if auto_desk_sel {
-                                            gpui::FontWeight::MEDIUM
-                                        } else {
-                                            gpui::FontWeight::NORMAL
-                                        })
-                                        .text_color(if auto_desk_sel {
+                                        .text_color(if sel {
                                             t.on_primary_container
                                         } else {
                                             t.on_surface
                                         })
-                                        .child(active_desk_label),
+                                        .child(src.description.clone()),
                                 ),
                         )
                         .child(
@@ -1809,128 +1952,139 @@ fn render_simple_audio_card(
                                 .flex_shrink_0()
                                 .text_xs()
                                 .font_family(FONT_MONO)
-                                .text_color(if auto_desk_sel {
+                                .text_color(if sel {
                                     t.on_primary_container
+                                } else if src.is_default {
+                                    t.primary
                                 } else {
                                     t.on_surface_muted
                                 })
-                                .child("Auto"),
+                                .child(badge),
                         ),
-                );
+                    );
+                }
 
-                for (idx, src) in view
+                source_list = source_list.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .px(px(4.0))
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(t.on_surface_muted)
+                                .child("OUTPUT DEVICE"),
+                        )
+                        .child(desk_group),
+                );
+            }
+
+            if show_mic {
+                let mic_sources: Vec<_> = view
                     .probe
                     .audio_sources
                     .iter()
-                    .filter(|s| s.is_monitor)
-                    .enumerate()
-                {
-                    let sel = cfg.desktop_audio_device == src.name;
-                    let name = src.name.clone();
-                    let badge = if src.is_default { "Active" } else { "Desktop" };
-                    source_list = source_list.child(
+                    .filter(|s| !s.is_monitor)
+                    .collect();
+                let mic_total = 1 + mic_sources.len();
+                let mut mic_group = div().flex().flex_col().gap(px(3.0));
+
+                let def_sel =
+                    cfg.mic_audio_device.is_empty() || cfg.mic_audio_device == "default";
+                mic_group = mic_group.child(
+                    widgets::grouped_stateful_corners(
+                        div().id("home-mic-def"),
+                        0,
+                        mic_total,
+                    )
+                    .px(t.pad(12.0))
+                    .py(t.pad(9.0))
+                    .bg(if def_sel {
+                        t.primary_container
+                    } else {
+                        t.surface_low
+                    })
+                    .hover(move |s| {
+                        s.bg(if def_sel {
+                            t.primary_container_hover
+                        } else {
+                            t.surface_hover
+                        })
+                    })
+                    .active(|s| s.opacity(0.85))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.select_mic_audio("default".into(), cx);
+                    }))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
                         div()
-                            .id(("home-desk-src", idx))
-                            .px(t.pad(12.0))
-                            .py(t.pad(8.0))
-                            .rounded(px(12.0))
-                            .border_1()
-                            .border_color(if sel {
-                                t.primary_container
-                            } else {
-                                t.surface_low
-                            })
-                            .bg(if sel {
-                                t.primary_container
-                            } else {
-                                t.surface_low
-                            })
-                            .hover(move |s| {
-                                s.bg(if sel {
-                                    t.primary_container_hover
-                                } else {
-                                    t.surface_hover
-                                })
-                            })
-                            .active(|s| s.opacity(0.85))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_desktop_audio(name.clone(), cx);
-                            }))
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
-                            .justify_between()
                             .gap(px(8.0))
+                            .child(Icon::Mic.render(
+                                t.icon(15.0),
+                                if def_sel {
+                                    t.on_primary_container
+                                } else {
+                                    t.on_surface_variant
+                                },
+                            ))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(Icon::VolumeUp.render(
-                                        t.icon(15.0),
-                                        if sel {
-                                            t.on_primary_container
-                                        } else {
-                                            t.on_surface_variant
-                                        },
-                                    ))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_xs()
-                                            .text_color(if sel {
-                                                t.on_primary_container
-                                            } else {
-                                                t.on_surface
-                                            })
-                                            .child(src.description.clone()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
                                     .text_xs()
-                                    .font_family(FONT_MONO)
-                                    .text_color(if sel {
+                                    .text_color(if def_sel {
                                         t.on_primary_container
-                                    } else if src.is_default {
-                                        t.primary
                                     } else {
-                                        t.on_surface_muted
+                                        t.on_surface
                                     })
-                                    .child(badge),
+                                    .child("System Default Microphone"),
                             ),
-                    );
-                }
-            }
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .font_family(FONT_MONO)
+                            .text_color(if def_sel {
+                                t.on_primary_container
+                            } else {
+                                t.on_surface_muted
+                            })
+                            .child("Mic"),
+                    ),
+                );
 
-            if show_mic {
-                let def_sel =
-                    cfg.mic_audio_device.is_empty() || cfg.mic_audio_device == "default";
-                source_list = source_list.child(
-                    div()
-                        .id("home-mic-def")
+                for (idx, src) in mic_sources.into_iter().enumerate() {
+                    let sel = cfg.mic_audio_device == src.name;
+                    let name = src.name.clone();
+                    mic_group = mic_group.child(
+                        widgets::grouped_stateful_corners(
+                            div().id(("home-mic-src", idx)),
+                            idx + 1,
+                            mic_total,
+                        )
                         .px(t.pad(12.0))
-                        .py(t.pad(8.0))
-                        .rounded(px(12.0))
-                        .border_1()
-                        .border_color(if def_sel {
-                            t.primary_container
-                        } else {
-                            t.surface_low
-                        })
-                        .bg(if def_sel {
+                        .py(t.pad(9.0))
+                        .bg(if sel {
                             t.primary_container
                         } else {
                             t.surface_low
                         })
                         .hover(move |s| {
-                            s.bg(if def_sel {
+                            s.bg(if sel {
                                 t.primary_container_hover
                             } else {
                                 t.surface_hover
@@ -1938,8 +2092,8 @@ fn render_simple_audio_card(
                         })
                         .active(|s| s.opacity(0.85))
                         .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.select_mic_audio("default".into(), cx);
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_mic_audio(name.clone(), cx);
                         }))
                         .flex()
                         .items_center()
@@ -1954,7 +2108,7 @@ fn render_simple_audio_card(
                                 .gap(px(8.0))
                                 .child(Icon::Mic.render(
                                     t.icon(15.0),
-                                    if def_sel {
+                                    if sel {
                                         t.on_primary_container
                                     } else {
                                         t.on_surface_variant
@@ -1967,12 +2121,12 @@ fn render_simple_audio_card(
                                         .overflow_hidden()
                                         .whitespace_nowrap()
                                         .text_xs()
-                                        .text_color(if def_sel {
+                                        .text_color(if sel {
                                             t.on_primary_container
                                         } else {
                                             t.on_surface
                                         })
-                                        .child("System Default Microphone"),
+                                        .child(src.description.clone()),
                                 ),
                         )
                         .child(
@@ -1980,112 +2134,59 @@ fn render_simple_audio_card(
                                 .flex_shrink_0()
                                 .text_xs()
                                 .font_family(FONT_MONO)
-                                .text_color(if def_sel {
+                                .text_color(if sel {
                                     t.on_primary_container
                                 } else {
                                     t.on_surface_muted
                                 })
                                 .child("Mic"),
                         ),
-                );
-
-                for (idx, src) in view
-                    .probe
-                    .audio_sources
-                    .iter()
-                    .filter(|s| !s.is_monitor)
-                    .enumerate()
-                {
-                    let sel = cfg.mic_audio_device == src.name;
-                    let name = src.name.clone();
-                    source_list = source_list.child(
-                        div()
-                            .id(("home-mic-src", idx))
-                            .px(t.pad(12.0))
-                            .py(t.pad(8.0))
-                            .rounded(px(12.0))
-                            .border_1()
-                            .border_color(if sel {
-                                t.primary_container
-                            } else {
-                                t.surface_low
-                            })
-                            .bg(if sel {
-                                t.primary_container
-                            } else {
-                                t.surface_low
-                            })
-                            .hover(move |s| {
-                                s.bg(if sel {
-                                    t.primary_container_hover
-                                } else {
-                                    t.surface_hover
-                                })
-                            })
-                            .active(|s| s.opacity(0.85))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_mic_audio(name.clone(), cx);
-                            }))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(Icon::Mic.render(
-                                        t.icon(15.0),
-                                        if sel {
-                                            t.on_primary_container
-                                        } else {
-                                            t.on_surface_variant
-                                        },
-                                    ))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_xs()
-                                            .text_color(if sel {
-                                                t.on_primary_container
-                                            } else {
-                                                t.on_surface
-                                            })
-                                            .child(src.description.clone()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_xs()
-                                    .font_family(FONT_MONO)
-                                    .text_color(if sel {
-                                        t.on_primary_container
-                                    } else {
-                                        t.on_surface_muted
-                                    })
-                                    .child("Mic"),
-                            ),
                     );
                 }
+                source_list = source_list.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .px(px(4.0))
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(t.on_surface_muted)
+                                .child("MICROPHONE"),
+                        )
+                        .child(mic_group),
+                );
             }
         }
     }
+
+    let audio_muted = cfg.audio_mode == AudioCaptureMode::Muted;
+    let status_pill_text = if audio_muted {
+        "Muted".to_string()
+    } else if cfg.app_audio_filter
+        && matches!(
+            cfg.audio_mode,
+            AudioCaptureMode::Desktop | AudioCaptureMode::DesktopAndMic
+        )
+    {
+        if cfg.selected_audio_apps.is_empty() {
+            "All apps".to_string()
+        } else {
+            format!("{} app(s)", cfg.selected_audio_apps.len())
+        }
+    } else {
+        let count = view.probe.audio_sources.len();
+        format!("{count} device{}", if count == 1 { "" } else { "s" })
+    };
 
     div()
         .flex_1()
         .min_w_0()
         .bg(t.surface_card)
-        .border_1()
-        .border_color(t.outline_subtle)
-        .rounded(px(20.0))
+        .rounded(px(22.0))
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -2093,7 +2194,7 @@ fn render_simple_audio_card(
             div()
                 .px(t.pad(18.0))
                 .pt(t.pad(16.0))
-                .pb(t.pad(10.0))
+                .pb(t.pad(12.0))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -2102,23 +2203,37 @@ fn render_simple_audio_card(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap(t.gap(10.0))
                         .child(
-                            if cfg.audio_mode == AudioCaptureMode::Muted {
-                                Icon::VolumeOff
-                            } else if cfg.audio_mode == AudioCaptureMode::Mic {
-                                Icon::Mic
-                            } else {
-                                Icon::VolumeUp
-                            }
-                            .render(
-                                t.icon(18.0),
-                                if cfg.audio_mode == AudioCaptureMode::Muted {
-                                    t.on_surface_muted
+                            div()
+                                .w(t.s(30.0))
+                                .h(t.s(30.0))
+                                .rounded(px(10.0))
+                                .bg(if audio_muted {
+                                    t.surface_high
                                 } else {
-                                    t.primary
-                                },
-                            ),
+                                    t.primary_container
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    if audio_muted {
+                                        Icon::VolumeOff
+                                    } else if cfg.audio_mode == AudioCaptureMode::Mic {
+                                        Icon::Mic
+                                    } else {
+                                        Icon::VolumeUp
+                                    }
+                                    .render(
+                                        t.icon(16.0),
+                                        if audio_muted {
+                                            t.on_surface_muted
+                                        } else {
+                                            t.on_primary_container
+                                        },
+                                    ),
+                                ),
                         )
                         .child(
                             div()
@@ -2130,10 +2245,22 @@ fn render_simple_audio_card(
                 )
                 .child(
                     div()
+                        .px(px(10.0))
+                        .py(px(3.0))
+                        .rounded_full()
+                        .bg(if !audio_muted && cfg.app_audio_filter && !cfg.selected_audio_apps.is_empty() {
+                            t.secondary_container
+                        } else {
+                            t.surface_high
+                        })
                         .text_xs()
                         .font_family(FONT_MONO)
-                        .text_color(t.on_surface_muted)
-                        .child(cfg.audio_mode.label()),
+                        .text_color(if !audio_muted && cfg.app_audio_filter && !cfg.selected_audio_apps.is_empty() {
+                            t.on_secondary_container
+                        } else {
+                            t.on_surface_variant
+                        })
+                        .child(status_pill_text),
                 ),
         )
         .child(mode_bar)
@@ -2169,80 +2296,19 @@ fn render_simple_output_card(
     let dir_display = abbreviate_home(&resolved_dir);
     let open_dir_str = resolved_dir.display().to_string();
 
-    div()
-        .flex_1()
+    let destination_block = widgets::grouped_corners(div(), 0, 3)
+        .w_full()
         .min_w_0()
-        .bg(t.surface_card)
-        .border_1()
-        .border_color(t.outline_subtle)
-        .rounded(px(20.0))
-        .overflow_hidden()
-        .p(t.pad(18.0))
+        .px(t.pad(14.0))
+        .py(t.pad(12.0))
+        .bg(t.surface_low)
         .flex()
         .flex_col()
-        .gap(t.gap(11.0))
+        .gap(t.gap(10.0))
         .child(
             div()
                 .w_full()
                 .min_w_0()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .child(Icon::Folder.render(t.icon(18.0), t.primary))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(t.on_surface)
-                                .child("Save Folder & Instant Replay"),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("home-open-adv")
-                        .flex_shrink_0()
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded(px(8.0))
-                        .bg(t.surface_high)
-                        .border_1()
-                        .border_color(t.outline_subtle)
-                        .hover(move |s| s.bg(t.surface_hover).border_color(t.outline))
-                        .active(|s| s.opacity(0.85))
-                        .cursor_pointer()
-                        .tooltip(widgets::tip(
-                            t,
-                            "Open Video & GPU encoding settings (codec, bitrate, VAAPI/Vulkan)",
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.nav = NavSection::Advanced;
-                            this.adv_tab = AdvancedTab::Video;
-                            this.sync_preview_target();
-                            cx.notify();
-                        }))
-                        .text_xs()
-                        .font_family(FONT_MONO)
-                        .text_color(t.on_surface_variant)
-                        .child(enc_label),
-                ),
-        )
-        .child(
-            div()
-                .w_full()
-                .min_w_0()
-                .px(t.pad(12.0))
-                .py(t.pad(8.0))
-                .rounded(px(12.0))
-                .bg(t.surface_low)
-                .border_1()
-                .border_color(t.outline_subtle)
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -2251,18 +2317,19 @@ fn render_simple_output_card(
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(140.0))
+                        .min_w(px(130.0))
                         .flex()
                         .flex_col()
-                        .gap(px(1.0))
+                        .gap(px(2.0))
                         .child(
                             div()
                                 .text_xs()
+                                .font_family(FONT_MONO)
                                 .text_color(t.on_surface_muted)
                                 .child(if cfg.output_dir.is_empty() {
-                                    "Save folder (Default Videos)"
+                                    "SAVE FOLDER · DEFAULT"
                                 } else {
-                                    "Save folder"
+                                    "SAVE FOLDER"
                                 }),
                         )
                         .child(
@@ -2299,7 +2366,7 @@ fn render_simple_output_card(
                             })),
                         )
                         .child(
-                            widgets::m3_chip(t, "home-open-folder", "Open", false)
+                            widgets::m3_icon_button(t, "home-open-folder", Icon::Folder, false)
                                 .tooltip(widgets::tip(t, "Open recordings folder in file manager"))
                                 .on_click(cx.listener(move |_, _, _, _| {
                                     let _ = std::fs::create_dir_all(&open_dir_str);
@@ -2323,8 +2390,10 @@ fn render_simple_output_card(
                         &cfg.filename,
                         "wlscreenrec.mp4",
                         view.active_field == Some(FieldId::Filename),
-                        195.0,
+                        160.0,
                     )
+                    .flex_1()
+                    .min_w(t.s(135.0))
                     .tooltip(widgets::tip(
                         t,
                         "Base filename (default saves as wlscreenrec_<timestamp>.mp4; edit freely to customize)",
@@ -2334,23 +2403,49 @@ fn render_simple_output_card(
                     })),
                 )
                 .child(
-                    widgets::m3_chip(t, "h-ext-mp4", "mp4", cfg.filename.ends_with(".mp4"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            set_ext(&mut this.store.current.filename, "mp4");
-                            if this.store.current.ffmpeg_muxer.eq_ignore_ascii_case("v4l2") {
-                                this.store.current.ffmpeg_muxer.clear();
-                            }
-                            this.persist();
-                            cx.notify();
-                        })),
+                    widgets::m3_segmented_track(t)
+                        .bg(t.surface_card)
+                        .child(
+                            widgets::m3_segment(
+                                t,
+                                "h-ext-mp4",
+                                "mp4",
+                                cfg.filename.ends_with(".mp4"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                set_ext(&mut this.store.current.filename, "mp4");
+                                if this.store.current.ffmpeg_muxer.eq_ignore_ascii_case("v4l2") {
+                                    this.store.current.ffmpeg_muxer.clear();
+                                }
+                                this.persist();
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            widgets::m3_segment(
+                                t,
+                                "h-ext-mkv",
+                                "mkv",
+                                cfg.filename.ends_with(".mkv"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                set_ext(&mut this.store.current.filename, "mkv");
+                                if this.store.current.ffmpeg_muxer.eq_ignore_ascii_case("v4l2") {
+                                    this.store.current.ffmpeg_muxer.clear();
+                                }
+                                this.persist();
+                                cx.notify();
+                            })),
+                        ),
                 )
                 .child(
-                    widgets::m3_chip(t, "h-ext-mkv", "mkv", cfg.filename.ends_with(".mkv"))
+                    widgets::m3_chip(t, "h-ts-toggle", "Timestamp", cfg.auto_timestamp)
+                        .tooltip(widgets::tip(
+                            t,
+                            "Appends _YYYY-MM-DD_HH-MM-SS to filenames so recordings never overwrite each other",
+                        ))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            set_ext(&mut this.store.current.filename, "mkv");
-                            if this.store.current.ffmpeg_muxer.eq_ignore_ascii_case("v4l2") {
-                                this.store.current.ffmpeg_muxer.clear();
-                            }
+                            this.store.current.auto_timestamp = !this.store.current.auto_timestamp;
                             this.persist();
                             cx.notify();
                         })),
@@ -2369,98 +2464,197 @@ fn render_simple_output_card(
                     "Next: {}",
                     abbreviate_home(&PathBuf::from(cfg.resolved_filename()))
                 )),
-        )
+        );
+
+    let cd_secs = view.store.appearance.countdown_secs;
+    let timers_block = widgets::grouped_corners(div(), 1, 3)
+        .w_full()
+        .min_w_0()
+        .px(t.pad(14.0))
+        .py(t.pad(11.0))
+        .bg(t.surface_low)
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(t.gap(12.0))
         .child(
             div()
-                .w_full()
-                .min_w_0()
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(px(6.0))
-                .child(
-                    widgets::m3_chip(t, "h-ts-toggle", "Timestamp", cfg.auto_timestamp)
-                        .tooltip(widgets::tip(
-                            t,
-                            "Appends _YYYY-MM-DD_HH-MM-SS to filenames so recordings never overwrite each other",
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.store.current.auto_timestamp = !this.store.current.auto_timestamp;
-                            this.persist();
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    widgets::m3_chip(
-                        t,
-                        "h-cd-cycle",
-                        if view.store.appearance.countdown_secs == 0 {
-                            "Delay: Off".to_string()
-                        } else {
-                            format!("Delay: {}s", view.store.appearance.countdown_secs)
-                        },
-                        view.store.appearance.countdown_secs > 0,
-                    )
-                    .tooltip(widgets::tip(
-                        t,
-                        "Pre-recording countdown before capture starts (click to cycle Off / 3s / 5s)",
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.store.appearance.countdown_secs =
-                            match this.store.appearance.countdown_secs {
-                                0 => 3,
-                                3 => 5,
-                                _ => 0,
-                            };
-                        this.persist();
-                        cx.notify();
-                    })),
-                )
+                .gap(px(8.0))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.0))
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(t.on_surface_variant)
+                        .child("Countdown"),
+                )
+                .child(
+                    widgets::m3_segmented_track(t)
+                        .bg(t.surface_card)
                         .child(
-                            div()
-                                .text_xs()
-                                .font_family(FONT_MONO)
-                                .text_color(t.on_surface_muted)
-                                .child("Auto-Stop"),
+                            widgets::m3_segment(t, "h-cd-0", "Off", cd_secs == 0)
+                                .tooltip(widgets::tip(t, "Start recording immediately"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.store.appearance.countdown_secs = 0;
+                                    this.persist();
+                                    cx.notify();
+                                })),
                         )
                         .child(
-                            widgets::m3_input(
-                                t,
-                                "home-autostop-min",
-                                &view.auto_stop_input,
-                                "Off",
-                                view.active_field == Some(FieldId::AutoStopMinutes),
-                                68.0,
-                            )
-                            .tooltip(widgets::tip(
-                                t,
-                                "Custom auto-stop timer in minutes (type any number 1 to 1440, or leave empty for Off)",
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.focus_field(FieldId::AutoStopMinutes, window, cx);
-                            })),
+                            widgets::m3_segment(t, "h-cd-3", "3s", cd_secs == 3)
+                                .tooltip(widgets::tip(t, "3-second countdown before recording starts"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.store.appearance.countdown_secs = 3;
+                                    this.persist();
+                                    cx.notify();
+                                })),
                         )
                         .child(
-                            div()
-                                .text_xs()
-                                .font_family(FONT_MONO)
-                                .text_color(t.on_surface_muted)
-                                .child("min"),
+                            widgets::m3_segment(t, "h-cd-5", "5s", cd_secs == 5)
+                                .tooltip(widgets::tip(t, "5-second countdown before recording starts"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.store.appearance.countdown_secs = 5;
+                                    this.persist();
+                                    cx.notify();
+                                })),
                         ),
                 ),
         )
         .child(
             div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(t.on_surface_variant)
+                        .child("Auto-Stop"),
+                )
+                .child(
+                    widgets::m3_input(
+                        t,
+                        "home-autostop-min",
+                        &view.auto_stop_input,
+                        "Off",
+                        view.active_field == Some(FieldId::AutoStopMinutes),
+                        64.0,
+                    )
+                    .tooltip(widgets::tip(
+                        t,
+                        "Custom auto-stop timer in minutes (type 1 to 1440, or leave empty for Off)",
+                    ))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.focus_field(FieldId::AutoStopMinutes, window, cx);
+                    })),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_family(FONT_MONO)
+                        .text_color(t.on_surface_muted)
+                        .child("min"),
+                ),
+        );
+
+    let replay_block = widgets::grouped_corners(div(), 2, 3)
+        .w_full()
+        .min_w_0()
+        .px(t.pad(14.0))
+        .py(t.pad(12.0))
+        .bg(t.surface_low)
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(t.gap(10.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(Icon::Replay.render(t.icon(17.0), t.primary))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(t.on_surface)
+                                .child("Replay Buffer"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(t.on_surface_muted)
+                                .child("F10 to buffer · F10 to save"),
+                        ),
+                ),
+        )
+        .child(
+            widgets::m3_segmented_track(t)
+                .bg(t.surface_card)
+                .child(
+                    widgets::m3_segment(t, "h-rep-10", "10s", cfg.history_seconds == "10")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.current.history_seconds = "10".into();
+                            this.persist();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    widgets::m3_segment(
+                        t,
+                        "h-rep-30",
+                        "30s",
+                        cfg.history_seconds.trim().is_empty() || cfg.history_seconds == "30",
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.store.current.history_seconds = "30".into();
+                        this.persist();
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    widgets::m3_segment(t, "h-rep-60", "60s", cfg.history_seconds == "60")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.current.history_seconds = "60".into();
+                            this.persist();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    widgets::m3_segment(t, "h-rep-120", "120s", cfg.history_seconds == "120")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.current.history_seconds = "120".into();
+                            this.persist();
+                            cx.notify();
+                        })),
+                ),
+        );
+
+    div()
+        .flex_1()
+        .min_w_0()
+        .bg(t.surface_card)
+        .rounded(px(22.0))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(
+            div()
                 .w_full()
                 .min_w_0()
-                .pt(t.pad(10.0))
-                .border_t_1()
-                .border_color(t.outline_subtle)
+                .px(t.pad(18.0))
+                .pt(t.pad(16.0))
+                .pb(t.pad(12.0))
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -2468,113 +2662,54 @@ fn render_simple_output_card(
                 .gap(px(8.0))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w(px(160.0))
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
-                        .child(Icon::Replay.render(
-                            t.icon(18.0),
-                            if cfg.history_enabled {
-                                t.amber
-                            } else {
-                                t.on_surface_muted
-                            },
-                        ))
+                        .gap(t.gap(10.0))
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
+                                .w(t.s(30.0))
+                                .h(t.s(30.0))
+                                .rounded(px(10.0))
+                                .bg(t.primary_container)
                                 .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(t.on_surface)
-                                        .child("Instant Replay Buffer"),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(t.on_surface_muted)
-                                        .child("Keep last N seconds in memory until saved"),
-                                ),
+                                .items_center()
+                                .justify_center()
+                                .child(Icon::Folder.render(t.icon(16.0), t.on_primary_container)),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(t.on_surface)
+                                .child("Output & Recording"),
                         ),
                 )
                 .child(
-                    widgets::m3_switch(t, "home-replay-sw", cfg.history_enabled, false).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.store.current.history_enabled =
-                                !this.store.current.history_enabled;
-                            this.persist();
+                    widgets::m3_tonal_pill(t, "home-open-adv", enc_label, Some(Icon::Tune))
+                        .tooltip(widgets::tip(
+                            t,
+                            "Open Video & GPU encoding settings (codec, bitrate, VAAPI/Vulkan)",
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.nav = NavSection::Advanced;
+                            this.adv_tab = AdvancedTab::Video;
+                            this.sync_preview_target();
                             cx.notify();
-                        }),
-                    ),
+                        })),
                 ),
         )
         .child(
             div()
+                .w_full()
+                .min_w_0()
+                .px(t.pad(16.0))
+                .pb(t.pad(16.0))
                 .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    widgets::m3_chip(
-                        t,
-                        "h-rep-10",
-                        "10s",
-                        cfg.history_enabled && cfg.history_seconds == "10",
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.store.current.history_enabled = true;
-                        this.store.current.history_seconds = "10".into();
-                        this.persist();
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    widgets::m3_chip(
-                        t,
-                        "h-rep-30",
-                        "30s",
-                        cfg.history_enabled && cfg.history_seconds == "30",
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.store.current.history_enabled = true;
-                        this.store.current.history_seconds = "30".into();
-                        this.persist();
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    widgets::m3_chip(
-                        t,
-                        "h-rep-60",
-                        "60s",
-                        cfg.history_enabled && cfg.history_seconds == "60",
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.store.current.history_enabled = true;
-                        this.store.current.history_seconds = "60".into();
-                        this.persist();
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    widgets::m3_chip(
-                        t,
-                        "h-rep-120",
-                        "120s",
-                        cfg.history_enabled && cfg.history_seconds == "120",
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.store.current.history_enabled = true;
-                        this.store.current.history_seconds = "120".into();
-                        this.persist();
-                        cx.notify();
-                    })),
-                ),
+                .flex_col()
+                .gap(px(3.0))
+                .child(destination_block)
+                .child(timers_block)
+                .child(replay_block),
         )
 }
 
@@ -2583,16 +2718,18 @@ fn render_recent_recordings_card(
     cx: &mut Context<StudioView>,
 ) -> impl IntoElement + use<> {
     let t = view.theme();
+    let total_clips = view.store.recent_clips.len();
     let mut rows = div()
         .w_full()
         .min_w_0()
         .px(t.pad(16.0))
-        .pb(t.pad(14.0))
+        .pb(t.pad(16.0))
         .flex()
         .flex_col()
-        .gap(px(6.0));
+        .gap(px(3.0));
 
     for (idx, clip) in view.store.recent_clips.iter().enumerate() {
+        let thumb_play_path = clip.full_path.clone();
         let play_path = clip.full_path.clone();
         let folder_path = PathBuf::from(&clip.full_path)
             .parent()
@@ -2602,44 +2739,143 @@ fn render_recent_recordings_card(
         let copy_path = clip.full_path.clone();
         let del_path = clip.full_path.clone();
         let confirming = view.confirm_delete_clip.as_deref() == Some(clip.full_path.as_str());
+        let ext_tag = PathBuf::from(&clip.display_name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_uppercase())
+            .unwrap_or_else(|| "VID".into());
+
+        let delete_action = if confirming {
+            div()
+                .id(("rec-del", idx))
+                .flex_shrink_0()
+                .h(t.s(34.0))
+                .px(t.s(13.0))
+                .rounded_full()
+                .bg(t.record)
+                .hover(move |s| s.bg(t.record_hover))
+                .active(|s| s.opacity(0.88))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .tooltip(widgets::tip(
+                    t,
+                    "Click again to permanently delete this recording file from disk",
+                ))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.delete_saved_clip(&del_path, cx);
+                }))
+                .child(Icon::Delete.render(t.icon(15.0), t.on_record))
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(t.on_record)
+                        .child("Confirm"),
+                )
+        } else {
+            widgets::m3_icon_button(t, ("rec-del", idx), Icon::Delete, true)
+                .tooltip(widgets::tip(
+                    t,
+                    "Delete recording from disk (requires second click to confirm)",
+                ))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.delete_saved_clip(&del_path, cx);
+                }))
+        };
 
         rows = rows.child(
-            div()
+            widgets::grouped_corners(div(), idx, total_clips)
                 .w_full()
                 .min_w_0()
-                .px(t.pad(12.0))
-                .py(t.pad(8.0))
-                .rounded(px(12.0))
+                .px(t.pad(14.0))
+                .py(t.pad(11.0))
                 .bg(t.surface_low)
-                .border_1()
-                .border_color(t.surface_low)
-                .hover(move |s| s.bg(t.surface_high).border_color(t.outline_subtle))
+                .hover(move |s| s.bg(t.surface_high))
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(t.gap(12.0))
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(160.0))
+                        .min_w(px(180.0))
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
-                        .child(Icon::Videocam.render(t.icon(15.0), t.primary))
+                        .gap(t.gap(12.0))
+                        .child(
+                            div()
+                                .id(("rec-thumb-play", idx))
+                                .flex_shrink_0()
+                                .w(t.s(40.0))
+                                .h(t.s(40.0))
+                                .rounded(px(12.0))
+                                .bg(t.primary_container)
+                                .hover(move |s| s.bg(t.primary_container_hover))
+                                .active(|s| s.opacity(0.86))
+                                .cursor_pointer()
+                                .tooltip(widgets::tip(
+                                    t,
+                                    "Play recording in your default video player",
+                                ))
+                                .on_click(cx.listener(move |_, _, _, _| {
+                                    open_with_xdg(&thumb_play_path);
+                                }))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(Icon::Play.render(t.icon(19.0), t.on_primary_container)),
+                        )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_xs()
-                                .font_family(FONT_MONO)
-                                .text_color(t.on_surface)
-                                .child(format!(
-                                    "{}  ({} · {})",
-                                    clip.display_name, clip.size_label, clip.saved_at
-                                )),
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_sm()
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(t.on_surface)
+                                        .child(clip.display_name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .px(px(7.0))
+                                                .py(px(1.0))
+                                                .rounded(px(6.0))
+                                                .bg(t.surface_high)
+                                                .text_xs()
+                                                .font_family(FONT_MONO)
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(t.on_surface_variant)
+                                                .child(ext_tag),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_family(FONT_MONO)
+                                                .text_color(t.on_surface_muted)
+                                                .child(format!(
+                                                    "{}  ·  {}",
+                                                    clip.size_label, clip.saved_at
+                                                )),
+                                        ),
+                                ),
                         ),
                 )
                 .child(
@@ -2649,21 +2885,33 @@ fn render_recent_recordings_card(
                         .items_center()
                         .gap(px(6.0))
                         .child(
-                            widgets::m3_chip(t, ("rec-play", idx), "Play", false)
-                                .tooltip(widgets::tip(t, "Play recording in your default video player"))
-                                .on_click(cx.listener(move |_, _, _, _| {
-                                    open_with_xdg(&play_path);
-                                })),
+                            widgets::m3_button(
+                                t,
+                                ("rec-play", idx),
+                                "Play",
+                                Some(Icon::Play),
+                                false,
+                            )
+                            .tooltip(widgets::tip(
+                                t,
+                                "Play recording in your default video player",
+                            ))
+                            .on_click(cx.listener(move |_, _, _, _| {
+                                open_with_xdg(&play_path);
+                            })),
                         )
                         .child(
-                            widgets::m3_chip(t, ("rec-dir", idx), "Folder", false)
-                                .tooltip(widgets::tip(t, "Open containing folder in file manager"))
+                            widgets::m3_icon_button(t, ("rec-dir", idx), Icon::Folder, false)
+                                .tooltip(widgets::tip(
+                                    t,
+                                    "Open containing folder in file manager",
+                                ))
                                 .on_click(cx.listener(move |_, _, _, _| {
                                     open_with_xdg(&folder_path);
                                 })),
                         )
                         .child(
-                            widgets::m3_chip(t, ("rec-copy", idx), "Copy", false)
+                            widgets::m3_icon_button(t, ("rec-copy", idx), Icon::Copy, false)
                                 .tooltip(widgets::tip(t, "Copy full file path to clipboard"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
@@ -2673,36 +2921,18 @@ fn render_recent_recordings_card(
                                     cx.notify();
                                 })),
                         )
-                        .child(
-                            widgets::m3_chip(
-                                t,
-                                ("rec-del", idx),
-                                if confirming { "Confirm?" } else { "Delete" },
-                                confirming,
-                            )
-                            .tooltip(widgets::tip(
-                                t,
-                                if confirming {
-                                    "Click again to permanently delete this recording file from disk"
-                                } else {
-                                    "Delete recording from disk (requires second click to confirm)"
-                                },
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.delete_saved_clip(&del_path, cx);
-                            })),
-                        ),
+                        .child(delete_action),
                 ),
         );
     }
 
     let count = view.store.recent_clips.len();
-    let mut header_bar = div()
+    let header_bar = div()
         .w_full()
         .min_w_0()
         .px(t.pad(18.0))
-        .pt(t.pad(15.0))
-        .pb(t.pad(11.0))
+        .pt(t.pad(16.0))
+        .pb(t.pad(12.0))
         .flex()
         .flex_wrap()
         .items_center()
@@ -2713,25 +2943,68 @@ fn render_recent_recordings_card(
                 .flex()
                 .items_center()
                 .gap(t.gap(10.0))
-                .child(Icon::Folder.render(t.icon(18.0), t.primary))
+                .child(
+                    div()
+                        .w(t.s(30.0))
+                        .h(t.s(30.0))
+                        .rounded(px(10.0))
+                        .bg(t.primary_container)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::Videocam.render(t.icon(16.0), t.on_primary_container)),
+                )
                 .child(
                     div()
                         .text_sm()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(t.on_surface)
-                        .child(format!("Recent Recordings ({count})")),
+                        .child("Recent Recordings"),
+                )
+                .child(
+                    div()
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .rounded_full()
+                        .bg(t.secondary_container)
+                        .text_xs()
+                        .font_family(FONT_MONO)
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(t.on_secondary_container)
+                        .child(count.to_string()),
+                ),
+        )
+        .child(
+            div()
+                .id("rec-clear-list")
+                .flex_shrink_0()
+                .h(t.s(30.0))
+                .px(t.s(12.0))
+                .rounded_full()
+                .bg(t.surface_high)
+                .text_color(t.on_surface_variant)
+                .hover(move |s| s.bg(t.record_container).text_color(t.on_record_container))
+                .active(|s| s.opacity(0.86))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .tooltip(widgets::tip(
+                    t,
+                    "Clear recent recordings list (keeps all video files on disk)",
+                ))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.clear_recent_clips(cx);
+                }))
+                .child(Icon::Close.render(t.icon(14.0), t.on_surface))
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child("Clear list"),
                 ),
         );
-    header_bar = header_bar.child(
-        widgets::m3_chip(t, "rec-clear-list", "Clear List", false)
-            .tooltip(widgets::tip(
-                t,
-                "Clear recent recordings list (keeps all video files on disk)",
-            ))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.clear_recent_clips(cx);
-            })),
-    );
 
     div()
         .w_full()
@@ -2739,9 +3012,7 @@ fn render_recent_recordings_card(
         .flex()
         .flex_col()
         .bg(t.surface_card)
-        .border_1()
-        .border_color(t.outline_subtle)
-        .rounded(px(20.0))
+        .rounded(px(22.0))
         .overflow_hidden()
         .child(header_bar)
         .child(rows)

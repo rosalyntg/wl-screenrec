@@ -15,12 +15,10 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
     let t = view.theme();
     let cfg = &view.store.current;
 
-    let ext_chips = div()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
+    let ext_chips = widgets::m3_segmented_track(t)
+        .bg(t.surface_card)
         .child(
-            widgets::m3_chip(t, "ext-mp4", ".mp4", cfg.filename.ends_with(".mp4")).on_click(
+            widgets::m3_segment(t, "ext-mp4", ".mp4", cfg.filename.ends_with(".mp4")).on_click(
                 cx.listener(|this, _, _, cx| {
                     set_extension(&mut this.store.current.filename, "mp4");
                     if this.store.current.ffmpeg_muxer.eq_ignore_ascii_case("v4l2") {
@@ -32,7 +30,7 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
             ),
         )
         .child(
-            widgets::m3_chip(t, "ext-mkv", ".mkv", cfg.filename.ends_with(".mkv")).on_click(
+            widgets::m3_segment(t, "ext-mkv", ".mkv", cfg.filename.ends_with(".mkv")).on_click(
                 cx.listener(|this, _, _, cx| {
                     set_extension(&mut this.store.current.filename, "mkv");
                     if this.store.current.ffmpeg_muxer.eq_ignore_ascii_case("v4l2") {
@@ -44,7 +42,7 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
             ),
         )
         .child(
-            widgets::m3_chip(t, "ext-webm", ".webm", cfg.filename.ends_with(".webm")).on_click(
+            widgets::m3_segment(t, "ext-webm", ".webm", cfg.filename.ends_with(".webm")).on_click(
                 cx.listener(|this, _, _, cx| {
                     set_extension(&mut this.store.current.filename, "webm");
                     if this.store.current.ffmpeg_muxer.eq_ignore_ascii_case("v4l2") {
@@ -95,37 +93,38 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
             })),
         )
         .child(
-            widgets::m3_chip(t, "mux-auto", "Auto", cfg.ffmpeg_muxer.is_empty()).on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.store.current.ffmpeg_muxer.clear();
-                    this.persist();
-                    cx.notify();
-                }),
-            ),
-        )
-        .child(
-            widgets::m3_chip(t, "mux-v4l2", "v4l2", cfg.ffmpeg_muxer == "v4l2").on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.store.current.ffmpeg_muxer = "v4l2".into();
-                    if !this.store.current.filename.trim().starts_with("/dev/video")
-                        && let Some(dev) = this.probe.video_devices.last().cloned()
-                    {
-                        this.store.current.filename = dev;
-                        this.store.current.auto_timestamp = false;
-                    }
-                    this.persist();
-                    cx.notify();
-                }),
-            ),
-        )
-        .child(
-            widgets::m3_chip(t, "mux-mkv", "matroska", cfg.ffmpeg_muxer == "matroska").on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.store.current.ffmpeg_muxer = "matroska".into();
-                    this.persist();
-                    cx.notify();
-                }),
-            ),
+            widgets::m3_segmented_track(t)
+                .bg(t.surface_card)
+                .child(
+                    widgets::m3_segment(t, "mux-auto", "Auto", cfg.ffmpeg_muxer.is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.current.ffmpeg_muxer.clear();
+                            this.persist();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    widgets::m3_segment(t, "mux-v4l2", "v4l2", cfg.ffmpeg_muxer == "v4l2")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.current.ffmpeg_muxer = "v4l2".into();
+                            if !this.store.current.filename.trim().starts_with("/dev/video")
+                                && let Some(dev) = this.probe.video_devices.last().cloned()
+                            {
+                                this.store.current.filename = dev;
+                                this.store.current.auto_timestamp = false;
+                            }
+                            this.persist();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    widgets::m3_segment(t, "mux-mkv", "matroska", cfg.ffmpeg_muxer == "matroska")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.current.ffmpeg_muxer = "matroska".into();
+                            this.persist();
+                            cx.notify();
+                        })),
+                ),
         );
 
     let resolved_dir = cfg.resolved_output_dir();
@@ -168,7 +167,7 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
                 })),
         )
         .child(
-            widgets::m3_button(t, "out-open-dir", "Open", None, false)
+            widgets::m3_icon_button(t, "out-open-dir", Icon::Folder, false)
                 .tooltip(widgets::tip(t, "Open recordings folder in file manager"))
                 .on_click(cx.listener(move |_, _, _, _| {
                     let _ = std::fs::create_dir_all(&open_dir_str);
@@ -245,12 +244,14 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
     ));
 
     let mut mux_opts_body = div()
+        .mx(t.pad(10.0))
+        .px(t.pad(14.0))
+        .py(t.pad(12.0))
+        .rounded(px(14.0))
+        .bg(t.surface_low)
         .flex()
         .flex_col()
-        .gap(t.gap(8.0))
-        .p(t.pad(16.0))
-        .border_t_1()
-        .border_color(t.outline_subtle);
+        .gap(t.gap(8.0));
     mux_opts_body = mux_opts_body.child(
         div()
             .flex()
@@ -320,7 +321,8 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
                     })),
                 )
                 .child(
-                    widgets::m3_button(t, ("mux-opt-del", idx), "Remove", Some(Icon::Delete), false)
+                    widgets::m3_icon_button(t, ("mux-opt-del", idx), Icon::Delete, true)
+                        .tooltip(widgets::tip(t, "Remove muxer option"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if idx < this.store.current.ffmpeg_muxer_options.len() {
                                 this.store.current.ffmpeg_muxer_options.remove(idx);
@@ -342,12 +344,14 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
     .child(mux_opts_body);
 
     let mut v4l2_chips = div()
+        .mx(t.pad(10.0))
+        .px(t.pad(14.0))
+        .py(t.pad(12.0))
+        .rounded(px(14.0))
+        .bg(t.surface_low)
         .flex()
         .flex_wrap()
-        .gap(t.gap(8.0))
-        .p(t.pad(16.0))
-        .border_t_1()
-        .border_color(t.outline_subtle);
+        .gap(t.gap(8.0));
     if view.probe.video_devices.is_empty() {
         v4l2_chips = v4l2_chips.child(
             div()

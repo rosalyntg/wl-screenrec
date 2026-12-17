@@ -146,6 +146,8 @@ pub struct AppearanceSettings {
     pub auto_stop_minutes: u32,
     #[serde(default = "default_true")]
     pub desktop_notifications: bool,
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
 }
 
 impl Default for AppearanceSettings {
@@ -159,6 +161,7 @@ impl Default for AppearanceSettings {
             countdown_secs: 0,
             auto_stop_minutes: 0,
             desktop_notifications: true,
+            close_to_tray: true,
         }
     }
 }
@@ -192,6 +195,10 @@ pub struct OledM3 {
     pub primary_container: Rgba,
     pub primary_container_hover: Rgba,
     pub on_primary_container: Rgba,
+
+    pub secondary_container: Rgba,
+    pub secondary_container_hover: Rgba,
+    pub on_secondary_container: Rgba,
 
     pub record: Rgba,
     pub record_hover: Rgba,
@@ -389,6 +396,68 @@ pub fn derive_accent_tokens(
     }
 }
 
+pub fn derive_secondary_tokens(seed: (u8, u8, u8), is_light: bool) -> (Rgba, Rgba, Rgba) {
+    let (h, raw_s, _) = rgb_to_hsl(seed.0, seed.1, seed.2);
+    let sat = if raw_s < 0.08 {
+        0.03
+    } else {
+        (raw_s * 0.28).clamp(0.14, 0.28)
+    };
+    if !is_light {
+        let mut l = 0.23f32;
+        let mut bg = hsl_to_rgb(h, sat, l);
+        let fg = hsl_to_rgb(h, (sat * 1.4).min(0.45), 0.90);
+        while contrast_ratio(bg, fg) < 7.0 && l > 0.14 {
+            l -= 0.015;
+            bg = hsl_to_rgb(h, sat, l);
+        }
+        let hover = hsl_to_rgb(h, sat, (l + 0.055).min(0.32));
+        (tuple_to_rgba(bg), tuple_to_rgba(hover), tuple_to_rgba(fg))
+    } else {
+        let bg = hsl_to_rgb(h, (sat * 1.35).min(0.38), 0.91);
+        let hover = hsl_to_rgb(h, (sat * 1.35).min(0.38), 0.85);
+        let fg = hsl_to_rgb(h, (sat * 1.5).min(0.42), 0.16);
+        (tuple_to_rgba(bg), tuple_to_rgba(hover), tuple_to_rgba(fg))
+    }
+}
+
+fn derive_surface_ladder(
+    seed: (u8, u8, u8),
+    mode: ThemeMode,
+) -> (Rgba, Rgba, Rgba, Rgba, Rgba, Rgba, Rgba) {
+    let (h, raw_s, _) = rgb_to_hsl(seed.0, seed.1, seed.2);
+    let tint_s = if raw_s < 0.08 { 0.02 } else { 0.14 };
+    match mode {
+        ThemeMode::OledBlack => (
+            rgb(0x000000),
+            tuple_to_rgba(hsl_to_rgb(h, tint_s, 0.055)),
+            tuple_to_rgba(hsl_to_rgb(h, tint_s, 0.085)),
+            tuple_to_rgba(hsl_to_rgb(h, tint_s, 0.125)),
+            tuple_to_rgba(hsl_to_rgb(h, tint_s, 0.165)),
+            tuple_to_rgba(hsl_to_rgb(h, tint_s * 0.9, 0.48)),
+            tuple_to_rgba(hsl_to_rgb(h, tint_s * 0.9, 0.165)),
+        ),
+        ThemeMode::Dark => (
+            tuple_to_rgba(hsl_to_rgb(h, tint_s, 0.075)),
+            tuple_to_rgba(hsl_to_rgb(h, tint_s, 0.105)),
+            tuple_to_rgba(hsl_to_rgb(h, tint_s, 0.135)),
+            tuple_to_rgba(hsl_to_rgb(h, tint_s, 0.175)),
+            tuple_to_rgba(hsl_to_rgb(h, tint_s, 0.215)),
+            tuple_to_rgba(hsl_to_rgb(h, tint_s * 0.85, 0.56)),
+            tuple_to_rgba(hsl_to_rgb(h, tint_s * 0.85, 0.23)),
+        ),
+        ThemeMode::Light => (
+            tuple_to_rgba(hsl_to_rgb(h, tint_s * 0.9, 0.975)),
+            tuple_to_rgba(hsl_to_rgb(h, tint_s * 0.9, 0.945)),
+            tuple_to_rgba(hsl_to_rgb(h, tint_s * 0.9, 0.915)),
+            tuple_to_rgba(hsl_to_rgb(h, tint_s * 0.9, 0.885)),
+            tuple_to_rgba(hsl_to_rgb(h, tint_s * 0.9, 0.845)),
+            tuple_to_rgba(hsl_to_rgb(h, tint_s * 0.85, 0.45)),
+            tuple_to_rgba(hsl_to_rgb(h, tint_s * 0.85, 0.80)),
+        ),
+    }
+}
+
 impl OledM3 {
     pub fn from_appearance(app: &AppearanceSettings) -> Self {
         let scale = app.scale.factor();
@@ -405,26 +474,30 @@ impl OledM3 {
             primary_container_hover,
             on_primary_container,
         ) = derive_accent_tokens(seed, is_light);
+        let (secondary_container, secondary_container_hover, on_secondary_container) =
+            derive_secondary_tokens(seed, is_light);
+        let (bg_oled, surface_low, surface_card, surface_high, surface_hover, outline, outline_subtle) =
+            derive_surface_ladder(seed, app.theme);
 
         match app.theme {
             ThemeMode::OledBlack => Self {
                 is_light: false,
                 scale,
                 compact,
-                bg_oled: rgb(0x000000),
-                surface_low: rgb(0x090b0f),
-                surface_card: rgb(0x101217),
-                surface_high: rgb(0x181c24),
-                surface_hover: rgb(0x232834),
+                bg_oled,
+                surface_low,
+                surface_card,
+                surface_high,
+                surface_hover,
                 stage_bg: rgb(0x000000),
                 overlay_scrim: rgba(0x000000d4),
 
                 on_surface: rgb(0xf3f5f8),
-                on_surface_variant: rgb(0xb8c0cc),
-                on_surface_muted: rgb(0x9ca6b5),
+                on_surface_variant: rgb(0xc4cbd6),
+                on_surface_muted: rgb(0xa3adbc),
 
-                outline: rgb(0x6d7687),
-                outline_subtle: rgb(0x1f242f),
+                outline,
+                outline_subtle,
 
                 primary,
                 primary_hover,
@@ -433,6 +506,10 @@ impl OledM3 {
                 primary_container,
                 primary_container_hover,
                 on_primary_container,
+
+                secondary_container,
+                secondary_container_hover,
+                on_secondary_container,
 
                 record: rgb(0xd93025),
                 record_hover: rgb(0xe84c42),
@@ -454,20 +531,20 @@ impl OledM3 {
                 is_light: false,
                 scale,
                 compact,
-                bg_oled: rgb(0x111318),
-                surface_low: rgb(0x161920),
-                surface_card: rgb(0x1b1e24),
-                surface_high: rgb(0x252932),
-                surface_hover: rgb(0x2f3542),
+                bg_oled,
+                surface_low,
+                surface_card,
+                surface_high,
+                surface_hover,
                 stage_bg: rgb(0x090a0d),
                 overlay_scrim: rgba(0x000000cc),
 
                 on_surface: rgb(0xf1f3f4),
-                on_surface_variant: rgb(0xb8bfc9),
-                on_surface_muted: rgb(0xa2abb8),
+                on_surface_variant: rgb(0xc2c8d2),
+                on_surface_muted: rgb(0xa6afbc),
 
-                outline: rgb(0x7b8494),
-                outline_subtle: rgb(0x2d323e),
+                outline,
+                outline_subtle,
 
                 primary,
                 primary_hover,
@@ -476,6 +553,10 @@ impl OledM3 {
                 primary_container,
                 primary_container_hover,
                 on_primary_container,
+
+                secondary_container,
+                secondary_container_hover,
+                on_secondary_container,
 
                 record: rgb(0xd93025),
                 record_hover: rgb(0xe84c42),
@@ -497,11 +578,11 @@ impl OledM3 {
                 is_light: true,
                 scale,
                 compact,
-                bg_oled: rgb(0xf6f7fa),
-                surface_low: rgb(0xeceff4),
-                surface_card: rgb(0xffffff),
-                surface_high: rgb(0xe3e7ee),
-                surface_hover: rgb(0xd7dde8),
+                bg_oled,
+                surface_low,
+                surface_card,
+                surface_high,
+                surface_hover,
                 stage_bg: rgb(0x0d0f14),
                 overlay_scrim: rgba(0x000000cc),
 
@@ -509,8 +590,8 @@ impl OledM3 {
                 on_surface_variant: rgb(0x424752),
                 on_surface_muted: rgb(0x555c69),
 
-                outline: rgb(0x646c7a),
-                outline_subtle: rgb(0xd5dbe5),
+                outline,
+                outline_subtle,
 
                 primary,
                 primary_hover,
@@ -519,6 +600,10 @@ impl OledM3 {
                 primary_container,
                 primary_container_hover,
                 on_primary_container,
+
+                secondary_container,
+                secondary_container_hover,
+                on_secondary_container,
 
                 record: rgb(0xc5221f),
                 record_hover: rgb(0xa50e0e),
@@ -641,6 +726,17 @@ mod tests {
                 assert!(
                     r_cont_hov >= 5.0,
                     "Hue {deg} light={is_light} container_hover contrast {r_cont_hov:.2} < 5.0"
+                );
+                let (sec, sec_hov, on_sec) = derive_secondary_tokens(seed, is_light);
+                let r_sec = contrast_ratio(rgba_to_u8(sec), rgba_to_u8(on_sec));
+                let r_sec_hov = contrast_ratio(rgba_to_u8(sec_hov), rgba_to_u8(on_sec));
+                assert!(
+                    r_sec >= 7.0,
+                    "Hue {deg} light={is_light} secondary contrast {r_sec:.2} < 7.0"
+                );
+                assert!(
+                    r_sec_hov >= 5.0,
+                    "Hue {deg} light={is_light} secondary_hover contrast {r_sec_hov:.2} < 5.0"
                 );
             }
         }

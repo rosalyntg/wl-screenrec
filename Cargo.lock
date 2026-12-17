@@ -6508,6 +6508,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
+ "zbus 5.19.0",
 ]
 
 [[package]]

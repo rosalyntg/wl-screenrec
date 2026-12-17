@@ -14,23 +14,22 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
     let cfg = &view.store.current;
     let custom_enc_active = !cfg.ffmpeg_encoder.trim().is_empty();
 
-    let mut codec_chips = div().flex().flex_wrap().gap(px(6.0));
+    let mut codec_chips = widgets::m3_segmented_track(t).bg(t.surface_card);
     for (idx, &codec) in VideoCodec::ALL.iter().enumerate() {
         codec_chips = codec_chips.child(
-            widgets::m3_chip(t, ("vid-codec", idx), codec.label(), cfg.codec == codec).on_click(
-                cx.listener(move |this, _, _, cx| {
+            widgets::m3_segment(t, ("vid-codec", idx), codec.label(), cfg.codec == codec)
+                .on_click(cx.listener(move |this, _, _, cx| {
                     this.store.current.codec = codec;
                     this.persist();
                     cx.notify();
-                }),
-            ),
+                })),
         );
     }
 
-    let mut unit_chips = div().flex().items_center().gap(px(4.0));
+    let mut unit_chips = widgets::m3_segmented_track(t).bg(t.surface_card);
     for (idx, &unit) in SizeUnit::ALL.iter().enumerate() {
         unit_chips = unit_chips.child(
-            widgets::m3_chip(t, ("vbit-unit", idx), unit.label(), cfg.bitrate_unit == unit)
+            widgets::m3_segment(t, ("vbit-unit", idx), unit.label(), cfg.bitrate_unit == unit)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.store.current.bitrate_unit = unit;
                     this.persist();
@@ -204,46 +203,50 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
             })),
         )
         .child(
-            widgets::m3_chip(
-                t,
-                "res-native",
-                "Native",
-                cfg.encode_width.is_empty() && cfg.encode_height.is_empty(),
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.store.current.encode_width.clear();
-                this.store.current.encode_height.clear();
-                this.persist();
-                cx.notify();
-            })),
-        )
-        .child(
-            widgets::m3_chip(
-                t,
-                "res-1080",
-                "1080p",
-                cfg.encode_width == "1920" && cfg.encode_height == "1080",
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.store.current.encode_width = "1920".into();
-                this.store.current.encode_height = "1080".into();
-                this.persist();
-                cx.notify();
-            })),
-        )
-        .child(
-            widgets::m3_chip(
-                t,
-                "res-720",
-                "720p",
-                cfg.encode_width == "1280" && cfg.encode_height == "720",
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.store.current.encode_width = "1280".into();
-                this.store.current.encode_height = "720".into();
-                this.persist();
-                cx.notify();
-            })),
+            widgets::m3_segmented_track(t)
+                .bg(t.surface_card)
+                .child(
+                    widgets::m3_segment(
+                        t,
+                        "res-native",
+                        "Native",
+                        cfg.encode_width.is_empty() && cfg.encode_height.is_empty(),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.store.current.encode_width.clear();
+                        this.store.current.encode_height.clear();
+                        this.persist();
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    widgets::m3_segment(
+                        t,
+                        "res-1080",
+                        "1080p",
+                        cfg.encode_width == "1920" && cfg.encode_height == "1080",
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.store.current.encode_width = "1920".into();
+                        this.store.current.encode_height = "1080".into();
+                        this.persist();
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    widgets::m3_segment(
+                        t,
+                        "res-720",
+                        "720p",
+                        cfg.encode_width == "1280" && cfg.encode_height == "720",
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.store.current.encode_width = "1280".into();
+                        this.store.current.encode_height = "720".into();
+                        this.persist();
+                        cx.notify();
+                    })),
+                ),
         );
 
     let pixfmt_control = div()
@@ -265,40 +268,45 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
             })),
         )
         .child(
-            widgets::m3_chip(t, "pf-auto", "Auto", cfg.encode_pixfmt.is_empty()).on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.store.current.encode_pixfmt.clear();
-                    this.persist();
-                    cx.notify();
-                }),
-            ),
-        )
-        .child(
-            widgets::m3_chip(t, "pf-nv12", "nv12", cfg.encode_pixfmt == "nv12").on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.store.current.encode_pixfmt = "nv12".into();
-                    this.persist();
-                    cx.notify();
-                }),
-            ),
-        )
-        .child(
-            widgets::m3_chip(t, "pf-vuyx", "vuyx", cfg.encode_pixfmt == "vuyx").on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.store.current.encode_pixfmt = "vuyx".into();
-                    this.persist();
-                    cx.notify();
-                }),
-            ),
-        )
-        .child(
-            widgets::m3_chip(t, "pf-x2rgb10", "x2rgb10", cfg.encode_pixfmt == "x2rgb10").on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.store.current.encode_pixfmt = "x2rgb10".into();
-                    this.persist();
-                    cx.notify();
-                }),
-            ),
+            widgets::m3_segmented_track(t)
+                .bg(t.surface_card)
+                .child(
+                    widgets::m3_segment(t, "pf-auto", "Auto", cfg.encode_pixfmt.is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.current.encode_pixfmt.clear();
+                            this.persist();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    widgets::m3_segment(t, "pf-nv12", "nv12", cfg.encode_pixfmt == "nv12")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.current.encode_pixfmt = "nv12".into();
+                            this.persist();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    widgets::m3_segment(t, "pf-vuyx", "vuyx", cfg.encode_pixfmt == "vuyx")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.current.encode_pixfmt = "vuyx".into();
+                            this.persist();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    widgets::m3_segment(
+                        t,
+                        "pf-x2rgb10",
+                        "x2rgb10",
+                        cfg.encode_pixfmt == "x2rgb10",
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.store.current.encode_pixfmt = "x2rgb10".into();
+                        this.persist();
+                        cx.notify();
+                    })),
+                ),
         );
 
     let encoding_card = widgets::m3_card(
@@ -373,10 +381,10 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
         })),
     ));
 
-    let mut lp_chips = div().flex().flex_wrap().items_center().gap(px(6.0));
+    let mut lp_chips = widgets::m3_segmented_track(t).bg(t.surface_card);
     for (idx, &mode) in LowPowerMode::ALL.iter().enumerate() {
         lp_chips = lp_chips.child(
-            widgets::m3_chip(t, ("lp-mode", idx), mode.label(), cfg.low_power == mode).on_click(
+            widgets::m3_segment(t, ("lp-mode", idx), mode.label(), cfg.low_power == mode).on_click(
                 cx.listener(move |this, _, _, cx| {
                     this.store.current.low_power = mode;
                     this.persist();
@@ -464,12 +472,14 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
     ));
 
     let mut enc_opts_list = div()
+        .mx(t.pad(10.0))
+        .px(t.pad(14.0))
+        .py(t.pad(12.0))
+        .rounded(px(14.0))
+        .bg(t.surface_low)
         .flex()
         .flex_col()
-        .gap(t.gap(8.0))
-        .p(t.pad(16.0))
-        .border_t_1()
-        .border_color(t.outline_subtle);
+        .gap(t.gap(8.0));
     enc_opts_list = enc_opts_list.child(
         div()
             .flex()
@@ -539,7 +549,8 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                     })),
                 )
                 .child(
-                    widgets::m3_button(t, ("enc-opt-del", idx), "Remove", Some(Icon::Delete), false)
+                    widgets::m3_icon_button(t, ("enc-opt-del", idx), Icon::Delete, true)
+                        .tooltip(widgets::tip(t, "Remove encoder option"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if idx < this.store.current.ffmpeg_encoder_options.len() {
                                 this.store.current.ffmpeg_encoder_options.remove(idx);

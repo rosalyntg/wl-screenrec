@@ -23,8 +23,9 @@ pub fn render_appearance_tab(
         .w_full()
         .flex()
         .flex_wrap()
-        .gap(t.gap(10.0))
-        .p(t.pad(16.0));
+        .gap(t.gap(8.0))
+        .px(t.pad(10.0))
+        .pb(t.pad(6.0));
     for (idx, &mode) in ThemeMode::ALL.iter().enumerate() {
         let selected = app.theme == mode;
         let (swatch_bg, swatch_card, swatch_ink, desc) = match mode {
@@ -54,17 +55,11 @@ pub fn render_appearance_tab(
                 .flex_1()
                 .min_w(t.s(150.0))
                 .p(t.pad(12.0))
-                .rounded(px(14.0))
+                .rounded(px(16.0))
                 .bg(if selected {
                     t.primary_container
                 } else {
                     t.surface_low
-                })
-                .border_1()
-                .border_color(if selected {
-                    t.primary
-                } else {
-                    t.outline_subtle
                 })
                 .hover(move |s| {
                     s.bg(if selected {
@@ -72,7 +67,6 @@ pub fn render_appearance_tab(
                     } else {
                         t.surface_hover
                     })
-                    .border_color(if selected { t.primary } else { t.outline })
                 })
                 .active(|s| s.opacity(0.86))
                 .cursor_pointer()
@@ -136,7 +130,8 @@ pub fn render_appearance_tab(
                                 })
                                 .child(desc),
                         ),
-                ),
+                )
+                .children(selected.then(|| Icon::Check.render(t.icon(16.0), t.on_primary_container))),
         );
     }
 
@@ -238,12 +233,12 @@ pub fn render_appearance_tab(
         );
 
     let palette_section = div()
-        .w_full()
+        .mx(t.pad(10.0))
         .min_w_0()
-        .px(t.pad(18.0))
+        .px(t.pad(14.0))
         .py(t.pad(14.0))
-        .border_t_1()
-        .border_color(t.outline_subtle)
+        .rounded(px(16.0))
+        .bg(t.surface_low)
         .flex()
         .flex_col()
         .gap(t.gap(12.0))
@@ -320,10 +315,10 @@ pub fn render_appearance_tab(
     .child(theme_cards)
     .child(palette_section);
 
-    let mut scale_chips = div().flex().flex_wrap().items_center().gap(t.gap(6.0));
+    let mut scale_chips = widgets::m3_segmented_track(t).bg(t.surface_card);
     for (idx, &scale) in UiScale::ALL.iter().enumerate() {
         scale_chips = scale_chips.child(
-            widgets::m3_chip(t, ("app-scale", idx), scale.label(), app.scale == scale).on_click(
+            widgets::m3_segment(t, ("app-scale", idx), scale.label(), app.scale == scale).on_click(
                 cx.listener(move |this, _, window, cx| {
                     this.store.appearance.scale = scale;
                     window.set_rem_size(px(16.0 * scale.factor()));
@@ -335,10 +330,10 @@ pub fn render_appearance_tab(
         );
     }
 
-    let mut density_chips = div().flex().flex_wrap().items_center().gap(t.gap(6.0));
+    let mut density_chips = widgets::m3_segmented_track(t).bg(t.surface_card);
     for (idx, &density) in UiDensity::ALL.iter().enumerate() {
         density_chips = density_chips.child(
-            widgets::m3_chip(t, ("app-density", idx), density.label(), app.density == density)
+            widgets::m3_segment(t, ("app-density", idx), density.label(), app.density == density)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.store.appearance.density = density;
                     this.persist();
@@ -347,58 +342,75 @@ pub fn render_appearance_tab(
         );
     }
 
-    let mut fps_chips = div().flex().flex_wrap().items_center().gap(t.gap(6.0));
+    let mut fps_chips = widgets::m3_segmented_track(t).bg(t.surface_card);
     for (idx, &fps) in PreviewFps::ALL.iter().enumerate() {
         fps_chips = fps_chips.child(
-            widgets::m3_chip(t, ("app-pfps", idx), fps.label(), app.preview_fps == fps).on_click(
-                cx.listener(move |this, _, _, cx| {
+            widgets::m3_segment(t, ("app-pfps", idx), fps.label(), app.preview_fps == fps)
+                .on_click(cx.listener(move |this, _, _, cx| {
                     this.store.appearance.preview_fps = fps;
                     this.persist();
                     this.sync_preview_target();
+                    cx.notify();
+                })),
+        );
+    }
+
+    let countdown_chips = widgets::m3_segmented_track(t)
+        .bg(t.surface_card)
+        .child(
+            widgets::m3_segment(t, "app-cd-0", "Off", app.countdown_secs == 0).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.store.appearance.countdown_secs = 0;
+                    this.persist();
+                    cx.notify();
+                }),
+            ),
+        )
+        .child(
+            widgets::m3_segment(t, "app-cd-3", "3s", app.countdown_secs == 3).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.store.appearance.countdown_secs = 3;
+                    this.persist();
+                    cx.notify();
+                }),
+            ),
+        )
+        .child(
+            widgets::m3_segment(t, "app-cd-5", "5s", app.countdown_secs == 5).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.store.appearance.countdown_secs = 5;
+                    this.persist();
+                    cx.notify();
+                }),
+            ),
+        );
+
+    let mut autostop_preset_track = widgets::m3_segmented_track(t).bg(t.surface_card);
+    for (idx, &(mins, label)) in [
+        (0u32, "Off"),
+        (5, "5m"),
+        (15, "15m"),
+        (30, "30m"),
+        (60, "60m"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        autostop_preset_track = autostop_preset_track.child(
+            widgets::m3_segment(t, ("app-as", idx), label, app.auto_stop_minutes == mins).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.set_auto_stop_minutes(mins);
                     cx.notify();
                 }),
             ),
         );
     }
 
-    let countdown_chips = div()
+    let autostop_chips = div()
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(t.gap(6.0))
-        .child(
-            widgets::m3_chip(t, "app-cd-0", "Off", app.countdown_secs == 0).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.store.appearance.countdown_secs = 0;
-                    this.persist();
-                    cx.notify();
-                },
-            )),
-        )
-        .child(
-            widgets::m3_chip(t, "app-cd-3", "3s", app.countdown_secs == 3).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.store.appearance.countdown_secs = 3;
-                    this.persist();
-                    cx.notify();
-                },
-            )),
-        )
-        .child(
-            widgets::m3_chip(t, "app-cd-5", "5s", app.countdown_secs == 5).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.store.appearance.countdown_secs = 5;
-                    this.persist();
-                    cx.notify();
-                },
-            )),
-        );
-
-    let mut autostop_chips = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(t.gap(6.0))
+        .gap(t.gap(8.0))
         .child(
             widgets::m3_input(
                 t,
@@ -422,32 +434,13 @@ pub fn render_appearance_tab(
                 .font_family(FONT_MONO)
                 .text_color(t.on_surface_muted)
                 .child("min"),
-        );
-
-    for (idx, &(mins, label)) in [
-        (0u32, "Off"),
-        (5, "5m"),
-        (15, "15m"),
-        (30, "30m"),
-        (60, "60m"),
-    ]
-    .iter()
-    .enumerate()
-    {
-        autostop_chips = autostop_chips.child(
-            widgets::m3_chip(t, ("app-as", idx), label, app.auto_stop_minutes == mins).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    this.set_auto_stop_minutes(mins);
-                    cx.notify();
-                }),
-            ),
-        );
-    }
+        )
+        .child(autostop_preset_track);
 
     let layout_card = widgets::m3_card(
         t,
-        "Scaling, Timers & Notifications",
-        Some("Adapts smoothly to any display or tiled window"),
+        "Display & Layout",
+        Some("Adapts smoothly to any screen or tiled window"),
         Some(Icon::Display),
     )
     .child(widgets::setting_row(
@@ -468,6 +461,29 @@ pub fn render_appearance_tab(
         "Lower rates reduce CPU load on battery",
         fps_chips,
     ))
+    .child(widgets::setting_row(
+        t,
+        "Reset Appearance",
+        "Restore OLED Black, Blue accent, 100% scale",
+        widgets::m3_button(t, "app-reset", "Reset Defaults", Some(Icon::Refresh), false).on_click(
+            cx.listener(|this, _, window, cx| {
+                this.store.appearance = AppearanceSettings::default();
+                this.auto_stop_input.clear();
+                window.set_rem_size(px(16.0));
+                this.persist();
+                this.sync_preview_target();
+                this.status_notice = Some("Appearance reset to defaults".into());
+                cx.notify();
+            }),
+        ),
+    ));
+
+    let behavior_card = widgets::m3_card(
+        t,
+        "Timers, Tray & Notifications",
+        Some("Background behavior and recording helpers"),
+        Some(Icon::Tune),
+    )
     .child(widgets::setting_row(
         t,
         "Pre-Recording Countdown",
@@ -495,19 +511,24 @@ pub fn render_appearance_tab(
     ))
     .child(widgets::setting_row(
         t,
-        "Reset Appearance",
-        "Restore OLED Black, Blue accent, 100% scale",
-        widgets::m3_button(t, "app-reset", "Reset Defaults", Some(Icon::Refresh), false).on_click(
-            cx.listener(|this, _, window, cx| {
-                this.store.appearance = AppearanceSettings::default();
-                this.auto_stop_input.clear();
-                window.set_rem_size(px(16.0));
+        "Close to System Tray",
+        if view.tray_handle.is_registered() {
+            "System tray detected; closing the window keeps running in tray (quit via tray or Ctrl+Q)"
+        } else {
+            "No system tray host detected; closing quits when idle and keeps active recordings alive"
+        },
+        widgets::m3_switch(t, "app-tray-sw", app.close_to_tray, false).on_click(cx.listener(
+            |this, _, _, cx| {
+                this.store.appearance.close_to_tray = !this.store.appearance.close_to_tray;
                 this.persist();
-                this.sync_preview_target();
-                this.status_notice = Some("Appearance reset to defaults".into());
+                this.status_notice = Some(if this.store.appearance.close_to_tray {
+                    "Closing the window will keep WL ScreenRec running in the tray".into()
+                } else {
+                    "Closing the window will quit WL ScreenRec".into()
+                });
                 cx.notify();
-            }),
-        ),
+            },
+        )),
     ));
 
     div()
@@ -518,4 +539,5 @@ pub fn render_appearance_tab(
         .gap(t.gap(14.0))
         .child(theme_card)
         .child(layout_card)
+        .child(behavior_card)
 }

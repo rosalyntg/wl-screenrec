@@ -7,7 +7,7 @@ pub mod widgets;
 
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
@@ -20,6 +20,7 @@ use gpui::{
 };
 
 use crate::{
+    AppCommand,
     camera::{CameraCaptureHandle, CameraCorner, CameraShape},
     config::{
         AppStore, AudioCaptureMode, CaptureMode, CompletionShell, IssueSeverity, NamedProfile,
@@ -38,6 +39,8 @@ use crate::{
     theme::{
         FONT_MONO, OledM3, build_hue_spectrum_image, format_hex_rgb, hsl_to_rgb, parse_hex_rgb,
     },
+    tray::{TrayHandle, TraySnapshot},
+    ui::widgets::WhenExt,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,6 +182,9 @@ pub struct StudioView {
     pub process: ProcessController,
     pub new_profile_name: String,
     pub status_notice: Option<String>,
+    pub snackbar_seen: Option<String>,
+    pub snackbar_deadline: Option<Instant>,
+    pub snackbar_gen: u64,
     pub runtime_error: Option<String>,
 
     pub viewport_w: f32,
@@ -206,14 +212,22 @@ pub struct StudioView {
     pub hue_spectrum_img: Arc<RenderImage>,
     pub hue_bar_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
     pub is_dragging_hue: bool,
+    pub window_visible: bool,
+    pub tray_handle: Arc<TrayHandle>,
+    pub cmd_tx: mpsc::Sender<AppCommand>,
+    pub tray_notified_once: bool,
 
     _ticker: Task<()>,
     _key_sub: Subscription,
-    _activation_sub: Subscription,
+    _activation_sub: Option<Subscription>,
 }
 
 impl StudioView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        cx: &mut Context<Self>,
+        tray_handle: Arc<TrayHandle>,
+        cmd_tx: mpsc::Sender<AppCommand>,
+    ) -> Self {
         let mut store = AppStore::load();
         // Never enable the webcam automatically on cold launch.
         store.camera.enabled = false;
@@ -275,7 +289,8 @@ impl StudioView {
                 let keep_going = this.update(cx, |view, cx| {
                     let mut dirty = false;
 
-                    if view.preview_enabled
+                    if view.window_visible
+                        && view.preview_enabled
                         && view.nav == NavSection::Record
                         && let Some(snap) = view.preview_handle.take_if_newer(view.preview_gen)
                     {
@@ -288,7 +303,10 @@ impl StudioView {
                         dirty = true;
                     }
 
-                    if view.store.camera.enabled && view.nav == NavSection::Record {
+                    if view.window_visible
+                        && view.store.camera.enabled
+                        && view.nav == NavSection::Record
+                    {
                         let square = view.store.camera.shape == CameraShape::Circle;
                         if let Some(snap) = view.camera_capture.take_frame(
                             view.camera_gen,
@@ -366,8 +384,6 @@ impl StudioView {
                                     view.store.recent_clips.insert(0, clip);
                                     view.store.recent_clips.truncate(10);
                                     view.persist();
-                                    view.status_notice =
-                                        Some(format!("Saved {display_name} ({size_label})"));
                                     if view.store.appearance.desktop_notifications {
                                         send_desktop_notification(
                                             "Recording Saved",
@@ -395,6 +411,24 @@ impl StudioView {
                                 }
                             }
                         }
+                        view.sync_tray();
+                    }
+
+                    if view.status_notice != view.snackbar_seen {
+                        view.snackbar_seen = view.status_notice.clone();
+                        view.snackbar_deadline = view
+                            .status_notice
+                            .as_ref()
+                            .map(|_| Instant::now() + Duration::from_secs(4));
+                        view.snackbar_gen = view.snackbar_gen.wrapping_add(1);
+                        dirty = true;
+                    } else if let Some(deadline) = view.snackbar_deadline
+                        && Instant::now() >= deadline
+                    {
+                        view.status_notice = None;
+                        view.snackbar_seen = None;
+                        view.snackbar_deadline = None;
+                        dirty = true;
                     }
 
                     if dirty {
@@ -418,13 +452,7 @@ impl StudioView {
             this.handle_keystroke(&event.keystroke, window, cx);
         });
 
-        let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() {
-                window.focus(&this.focus_handle, cx);
-            }
-        });
-
-        Self {
+        let view = Self {
             focus_handle: cx.focus_handle(),
             nav: NavSection::Record,
             adv_tab: AdvancedTab::Appearance,
@@ -435,6 +463,9 @@ impl StudioView {
             process: ProcessController::default(),
             new_profile_name: String::new(),
             status_notice: None,
+            snackbar_seen: None,
+            snackbar_deadline: None,
+            snackbar_gen: 0,
             runtime_error: None,
             viewport_w: 1100.0,
             viewport_h: 820.0,
@@ -458,10 +489,185 @@ impl StudioView {
             hue_spectrum_img: build_hue_spectrum_image(720, 52),
             hue_bar_bounds: Arc::new(Mutex::new(None)),
             is_dragging_hue: false,
+            window_visible: false,
+            tray_handle,
+            cmd_tx,
+            tray_notified_once: false,
             _ticker: ticker,
             _key_sub: key_sub,
-            _activation_sub: activation_sub,
+            _activation_sub: None,
+        };
+        view.sync_tray();
+        view
+    }
+
+    pub fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window_visible = true;
+        self.preview_gen = 0;
+        self.camera_gen = 0;
+        self._activation_sub = Some(cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                window.focus(&this.focus_handle, cx);
+            }
+        }));
+        window.set_rem_size(px(16.0 * self.store.appearance.scale.factor()));
+        window.focus(&self.focus_handle, cx);
+        self.sync_preview_target();
+        self.sync_tray();
+        cx.notify();
+    }
+
+    pub fn detach_window(&mut self, cx: &mut Context<Self>) {
+        self.window_visible = false;
+        self._activation_sub = None;
+        if let Some(old) = self.preview_image.take() {
+            cx.drop_image(old, None);
         }
+        if let Some(old) = self.camera_image.take() {
+            cx.drop_image(old, None);
+        }
+        self.preview_gen = 0;
+        self.camera_gen = 0;
+        self.camera_drag = None;
+        self.is_dragging_hue = false;
+        self.sync_preview_target();
+        self.sync_tray();
+        if self.store.appearance.close_to_tray
+            && !self.tray_notified_once
+            && self.store.appearance.desktop_notifications
+            && (self.process.is_running() || self.countdown_remaining.is_some())
+        {
+            self.tray_notified_once = true;
+            let body = if self.tray_handle.is_registered() {
+                "Capture continues in the background. Use the system tray icon to reopen or stop."
+            } else {
+                "Capture continues in the background. Relaunch WL ScreenRec anytime to reopen or stop."
+            };
+            send_desktop_notification("WL ScreenRec Running in Background", body);
+        }
+    }
+
+    pub fn tray_snapshot(&self) -> TraySnapshot {
+        TraySnapshot {
+            window_visible: self.window_visible,
+            state: self.process.state(),
+            is_vcam: self.process.is_vcam_running(),
+            has_vcam_device: !self.probe.video_devices.is_empty(),
+            countdown_remaining: self.countdown_remaining,
+            elapsed_secs: if self.process.is_running() {
+                self.process.elapsed_secs()
+            } else {
+                0
+            },
+            replay_mode_enabled: self.store.current.history_enabled,
+        }
+    }
+
+    pub fn sync_tray(&self) {
+        self.tray_handle.update(self.tray_snapshot());
+    }
+
+    pub fn start_or_stop_standard_recording(&mut self) {
+        if self.countdown_remaining.is_some() {
+            self.cancel_countdown();
+            self.sync_tray();
+            return;
+        }
+        if self.process.is_running() {
+            self.stop_recording();
+            self.sync_tray();
+            return;
+        }
+        self.launch_capture(false);
+        self.sync_tray();
+    }
+
+    pub fn start_replay_buffer(&mut self) {
+        if self.process.is_running() || self.countdown_remaining.is_some() {
+            return;
+        }
+        if self.store.current.history_seconds.trim().is_empty() {
+            self.store.current.history_seconds = "30".into();
+            self.persist();
+        }
+        self.launch_capture(true);
+        self.sync_tray();
+    }
+
+    fn launch_capture(&mut self, replay_buffer: bool) {
+        if self.probe.resolved_binary.is_none() {
+            self.probe.resolved_binary =
+                resolve_wl_screenrec_binary(&self.store.current.binary_path);
+        }
+        if self.probe.resolved_binary.is_none() {
+            let msg = "wl-screenrec binary not found in PATH. Install wl-screenrec or set its path in Console.".to_string();
+            self.runtime_error = Some(msg);
+            return;
+        }
+        let mut launch_cfg = self.store.current.clone();
+        launch_cfg.history_enabled = replay_buffer;
+        let issues = launch_cfg.validate(&self.probe.displays);
+        if let Some(first_err) = issues.into_iter().find(|i| i.severity == IssueSeverity::Error) {
+            self.runtime_error = Some(first_err.message);
+            return;
+        }
+        let delay = self.store.appearance.countdown_secs;
+        if delay > 0 && !replay_buffer {
+            self.countdown_remaining = Some(delay);
+            self.countdown_deadline = Some(Instant::now() + Duration::from_secs(delay as u64));
+        } else {
+            self.start_recording_with_cfg(&launch_cfg);
+        }
+    }
+
+    pub fn open_recordings_folder(&mut self) {
+        let dir = self.store.current.resolved_output_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        open_with_xdg(&dir.to_string_lossy());
+    }
+
+    pub fn graceful_shutdown(&mut self) {
+        self.countdown_remaining = None;
+        self.countdown_deadline = None;
+        if self.process.is_running() {
+            let _ = self.process.stop();
+            let deadline = Instant::now() + Duration::from_secs(6);
+            while self.process.is_running() && Instant::now() < deadline {
+                if let PollEvent::ExitedOk { file, size_bytes } = self.process.poll()
+                    && !file.starts_with("/dev/")
+                {
+                    let size_label = size_bytes
+                        .map(format_bytes)
+                        .unwrap_or_else(|| "saved".into());
+                    let display_name = PathBuf::from(&file)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&file)
+                        .to_string();
+                    let clip = SavedClip {
+                        full_path: file,
+                        display_name: display_name.clone(),
+                        size_label: size_label.clone(),
+                        saved_at: chrono::Local::now().format("%H:%M").to_string(),
+                    };
+                    self.store
+                        .recent_clips
+                        .retain(|c| c.full_path != clip.full_path);
+                    self.store.recent_clips.insert(0, clip);
+                    self.store.recent_clips.truncate(10);
+                    if self.store.appearance.desktop_notifications {
+                        send_desktop_notification(
+                            "Recording Saved",
+                            &format!("{display_name} ({size_label})"),
+                        );
+                    }
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        self.camera_capture.stop();
+        self.persist();
     }
 
     pub fn theme(&self) -> OledM3 {
@@ -475,7 +681,7 @@ impl StudioView {
     pub fn sync_preview_target(&self) {
         let target = compute_preview_target(
             &self.store.current,
-            self.preview_enabled,
+            self.preview_enabled && self.window_visible,
             self.preview_crop_to_area,
             self.nav,
             self.store.appearance.preview_fps.interval_ms(),
@@ -793,6 +999,8 @@ impl StudioView {
     }
 
     pub fn pick_output_folder(&mut self, cx: &mut Context<Self>) {
+        let start_dir = self.store.current.resolved_output_dir();
+        let prefer_kde = self.probe.desktop_env.eq_ignore_ascii_case("KDE");
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -800,16 +1008,34 @@ impl StudioView {
             prompt: Some("Choose Folder to Save Recordings".into()),
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(dir) = paths.into_iter().next()
-            {
-                let _ = this.update(cx, |view, cx| {
-                    let friendly = abbreviate_home(&dir);
-                    view.store.current.output_dir = dir.to_string_lossy().to_string();
-                    view.persist();
-                    view.status_notice = Some(format!("Save folder set to {friendly}"));
-                    cx.notify();
-                });
+            let chosen = match rx.await {
+                Ok(Ok(Some(paths))) => Ok(paths.into_iter().next()),
+                Ok(Ok(None)) => Ok(None),
+                Ok(Err(_)) | Err(_) => {
+                    // Portal unavailable (e.g. minimal Sway/Hyprland/Niri/LXQt without portal);
+                    // fall back to native DE directory pickers (kdialog / zenity / yad).
+                    cx.background_executor()
+                        .spawn(async move { pick_folder_native_fallback(&start_dir, prefer_kde) })
+                        .await
+                }
+            };
+            match chosen {
+                Ok(Some(dir)) => {
+                    let _ = this.update(cx, |view, cx| {
+                        let friendly = abbreviate_home(&dir);
+                        view.store.current.output_dir = dir.to_string_lossy().to_string();
+                        view.persist();
+                        view.status_notice = Some(format!("Save folder set to {friendly}"));
+                        cx.notify();
+                    });
+                }
+                Ok(None) => {}
+                Err(msg) => {
+                    let _ = this.update(cx, |view, cx| {
+                        view.status_notice = Some(msg);
+                        cx.notify();
+                    });
+                }
             }
         })
         .detach();
@@ -857,52 +1083,18 @@ impl StudioView {
         self.persist();
     }
 
-    pub fn try_toggle_recording(&mut self) {
-        if self.countdown_remaining.is_some() {
-            self.cancel_countdown();
-            return;
-        }
-        if self.process.is_running() {
-            self.stop_recording();
-            return;
-        }
-        if self.probe.resolved_binary.is_none() {
-            self.probe.resolved_binary =
-                resolve_wl_screenrec_binary(&self.store.current.binary_path);
-        }
-        if self.probe.resolved_binary.is_none() {
-            let msg = "wl-screenrec binary not found in PATH. Install wl-screenrec or set its path in Console.".to_string();
-            self.status_notice = Some("Binary not found".into());
-            self.runtime_error = Some(msg);
-            return;
-        }
-        let issues = self.store.current.validate(&self.probe.displays);
-        if let Some(first_err) = issues.into_iter().find(|i| i.severity == IssueSeverity::Error) {
-            self.status_notice = Some("Fix configuration error to start".into());
-            self.runtime_error = Some(first_err.message);
-            return;
-        }
-        self.begin_recording_or_countdown();
-    }
-
-    pub fn begin_recording_or_countdown(&mut self) {
-        let delay = self.store.appearance.countdown_secs;
-        if delay > 0 && !self.store.current.history_enabled {
-            self.countdown_remaining = Some(delay);
-            self.countdown_deadline = Some(Instant::now() + Duration::from_secs(delay as u64));
-            self.status_notice = Some(format!("Starting recording in {delay}s..."));
-        } else {
-            self.start_recording();
-        }
-    }
-
     pub fn cancel_countdown(&mut self) {
         self.countdown_remaining = None;
         self.countdown_deadline = None;
-        self.status_notice = Some("Countdown cancelled".into());
     }
 
     pub fn start_recording(&mut self) {
+        let mut launch_cfg = self.store.current.clone();
+        launch_cfg.history_enabled = false;
+        self.start_recording_with_cfg(&launch_cfg);
+    }
+
+    fn start_recording_with_cfg(&mut self, cfg: &RecorderConfig) {
         self.runtime_error = None;
         self.countdown_remaining = None;
         self.countdown_deadline = None;
@@ -911,26 +1103,19 @@ impl StudioView {
         } else {
             None
         };
-        let with_cam = cam_arg.is_some();
 
-        match self.process.start_with_options(
-            &self.store.current,
-            cam_arg,
-            &self.probe.active_audio_apps,
-        ) {
+        match self
+            .process
+            .start_with_options(cfg, cam_arg, &self.probe.active_audio_apps)
+        {
             Ok(()) => {
                 let target = self
                     .process
                     .active_output_file()
                     .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| self.store.current.resolved_filename());
-                self.status_notice = Some(if with_cam {
-                    format!("Recording to {target} (+ Camera Overlay)")
-                } else {
-                    format!("Recording to {target}")
-                });
+                    .unwrap_or_else(|| cfg.resolved_filename());
                 if self.store.appearance.desktop_notifications {
-                    let mode_txt = if self.store.current.history_enabled {
+                    let mode_txt = if cfg.history_enabled {
                         "Replay Buffer Active"
                     } else {
                         "Recording Started"
@@ -941,7 +1126,6 @@ impl StudioView {
             Err(e) => {
                 let msg = format!("{e:#}");
                 self.process.push_system_log(LogLevel::Error, msg.clone());
-                self.status_notice = Some("Start failed".into());
                 self.runtime_error = Some(msg);
             }
         }
@@ -1381,17 +1565,26 @@ impl StudioView {
             return;
         }
 
+        if ctrl && key_lower == "q" {
+            let _ = self.cmd_tx.send(AppCommand::Quit);
+            return;
+        }
+
         if key_lower == "f9" || (ctrl && key_lower == "r") {
-            self.try_toggle_recording();
+            self.start_or_stop_standard_recording();
             cx.notify();
             return;
         }
 
-        if (key_lower == "f10" || (ctrl && key_lower == "s"))
-            && self.process.state() == RecordingState::BufferingHistory
-        {
-            self.flush_history();
-            cx.notify();
+        if key_lower == "f10" || (ctrl && key_lower == "s") {
+            if self.process.state() == RecordingState::BufferingHistory {
+                self.flush_history();
+                self.sync_tray();
+                cx.notify();
+            } else if !self.process.is_running() && self.countdown_remaining.is_none() {
+                self.start_replay_buffer();
+                cx.notify();
+            }
             return;
         }
 
@@ -1627,11 +1820,7 @@ impl Render for StudioView {
         let t = self.theme();
         let issues = self.store.current.validate(&self.probe.displays);
 
-        let has_notice = self.status_notice.is_some();
-        let status_text = self
-            .status_notice
-            .clone()
-            .unwrap_or_else(|| format!("Profile: {}", self.store.active_profile));
+        let profile_label = format!("Profile: {}", self.store.active_profile);
 
         let resolved_dir = self.store.current.resolved_output_dir();
         let free_bytes = free_disk_bytes(&resolved_dir);
@@ -1642,15 +1831,24 @@ impl Render for StudioView {
             RecordingState::Recording => {
                 Some((t.record_container, t.on_record_container, t.record, "LIVE REC"))
             }
-            RecordingState::BufferingHistory => {
-                Some((t.amber_container, t.on_amber_container, t.amber, "REPLAY"))
-            }
-            RecordingState::Stopping => {
-                Some((t.amber_container, t.on_amber_container, t.amber, "SAVING"))
-            }
-            RecordingState::Compositing => {
-                Some((t.amber_container, t.on_amber_container, t.amber, "COMPOSITING"))
-            }
+            RecordingState::BufferingHistory => Some((
+                t.primary_container,
+                t.on_primary_container,
+                t.primary,
+                "REPLAY BUFFER",
+            )),
+            RecordingState::Stopping => Some((
+                t.secondary_container,
+                t.on_secondary_container,
+                t.primary,
+                "SAVING",
+            )),
+            RecordingState::Compositing => Some((
+                t.secondary_container,
+                t.on_secondary_container,
+                t.primary,
+                "COMPOSITING",
+            )),
             RecordingState::Idle => None,
         };
 
@@ -1715,20 +1913,10 @@ impl Render for StudioView {
             .children(free_pill_text.map(|txt| {
                 div()
                     .id("top-free-disk")
-                    .px(px(9.0))
+                    .px(px(if low_disk { 10.0 } else { 4.0 }))
                     .py(px(3.0))
-                    .rounded(px(8.0))
-                    .bg(if low_disk {
-                        t.amber_container
-                    } else {
-                        t.surface_low
-                    })
-                    .border_1()
-                    .border_color(if low_disk {
-                        t.amber
-                    } else {
-                        t.outline_subtle
-                    })
+                    .rounded_full()
+                    .when(low_disk, |d| d.bg(t.amber_container))
                     .tooltip(widgets::tip(
                         t,
                         "Available free disk space on your selected recordings folder",
@@ -1749,72 +1937,51 @@ impl Render for StudioView {
             .gap(px(8.0))
             .child(
                 div()
-                    .id("top-status-pill")
-                    .max_w(px((self.viewport_w * 0.38).clamp(150.0, 420.0)))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .px(px(12.0))
-                    .py(px(5.0))
-                    .rounded(px(10.0))
+                    .id("top-profile-btn")
+                    .flex_shrink_0()
+                    .h(px(32.0))
+                    .px(px(14.0))
+                    .rounded_full()
                     .bg(t.surface_card)
-                    .border_1()
-                    .border_color(t.outline_subtle)
-                    .hover(move |s| s.bg(t.surface_hover).border_color(t.outline))
+                    .hover(move |s| s.bg(t.surface_hover))
                     .active(|s| s.opacity(0.85))
                     .cursor_pointer()
+                    .flex()
+                    .items_center()
                     .tooltip(widgets::tip(
                         t,
-                        if has_notice {
-                            "Click to dismiss status message"
-                        } else {
-                            "Active profile (click to open Presets & Profiles)"
-                        },
+                        "Active profile (click to open Presets & Profiles)",
                     ))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if has_notice {
-                            this.status_notice = None;
-                        } else {
-                            this.nav = NavSection::Presets;
-                            this.active_field = None;
-                            this.sync_preview_target();
-                        }
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.nav = NavSection::Presets;
+                        this.active_field = None;
+                        this.sync_preview_target();
                         cx.notify();
                     }))
                     .text_xs()
                     .font_family(FONT_MONO)
-                    .text_color(if has_notice {
-                        t.on_surface
-                    } else {
-                        t.on_surface_variant
-                    })
-                    .child(status_text),
+                    .text_color(t.on_surface_variant)
+                    .child(profile_label),
             )
             .child(
                 div()
                     .id("top-shortcuts-btn")
                     .flex_shrink_0()
-                    .h(px(28.0))
-                    .px(px(10.0))
-                    .rounded(px(10.0))
+                    .h(px(32.0))
+                    .px(px(14.0))
+                    .rounded_full()
                     .bg(if self.show_shortcuts {
                         t.primary_container
                     } else {
-                        t.surface_card
-                    })
-                    .border_1()
-                    .border_color(if self.show_shortcuts {
-                        t.primary
-                    } else {
-                        t.outline_subtle
+                        t.secondary_container
                     })
                     .hover(move |s| {
                         s.bg(if shortcuts_open {
                             t.primary_container_hover
                         } else {
-                            t.surface_hover
+                            t.secondary_container_hover
                         })
-                        .border_color(t.outline)
                     })
                     .active(|s| s.opacity(0.85))
                     .cursor_pointer()
@@ -1823,12 +1990,12 @@ impl Render for StudioView {
                     .justify_center()
                     .text_xs()
                     .font_family(FONT_MONO)
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(if self.show_shortcuts {
                         t.on_primary_container
                     } else {
-                        t.on_surface_variant
+                        t.on_secondary_container
                     })
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.show_shortcuts = !this.show_shortcuts;
@@ -1900,11 +2067,12 @@ impl Render for StudioView {
         if self.show_shortcuts {
             let pairs = [
                 ("F9 / Ctrl+R", "Start or Stop Recording"),
-                ("F10 / Ctrl+S", "Save Replay Buffer (SIGUSR1)"),
+                ("F10 / Ctrl+S", "Start Replay Buffer / Save Replay"),
                 ("Space", "Pause / Resume Live Preview"),
                 ("Ctrl+K", "Toggle Camera Overlay"),
                 ("Ctrl+M", "Cycle Audio Mode"),
                 ("Ctrl+T", "Cycle Theme"),
+                ("Ctrl+Q", "Quit WL ScreenRec"),
                 ("1 - 4", "Switch Views"),
                 ("Tab / Esc", "Next Field / Cancel"),
             ];
@@ -1913,19 +2081,17 @@ impl Render for StudioView {
                 pills = pills.child(
                     div()
                         .px(px(10.0))
-                        .py(px(5.0))
-                        .rounded(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(12.0))
                         .bg(t.surface_low)
-                        .border_1()
-                        .border_color(t.outline_subtle)
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(px(8.0))
                         .child(
                             div()
-                                .px(px(6.0))
+                                .px(px(7.0))
                                 .py(px(2.0))
-                                .rounded(px(6.0))
+                                .rounded_full()
                                 .bg(t.primary_container)
                                 .text_xs()
                                 .font_family(FONT_MONO)
@@ -1945,14 +2111,12 @@ impl Render for StudioView {
                 div()
                     .w_full()
                     .min_w_0()
-                    .p(t.pad(14.0))
-                    .rounded(px(16.0))
+                    .p(t.pad(16.0))
+                    .rounded(px(22.0))
                     .bg(t.surface_card)
-                    .border_1()
-                    .border_color(t.primary)
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
+                    .gap(px(12.0))
                     .child(
                         div()
                             .flex()
@@ -1960,20 +2124,38 @@ impl Render for StudioView {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(t.on_surface)
-                                    .child("Keyboard Shortcuts"),
+                                    .flex()
+                                    .items_center()
+                                    .gap(t.gap(10.0))
+                                    .child(
+                                        div()
+                                            .w(t.s(28.0))
+                                            .h(t.s(28.0))
+                                            .rounded(px(9.0))
+                                            .bg(t.primary_container)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                Icon::Terminal
+                                                    .render(t.icon(15.0), t.on_primary_container),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(t.on_surface)
+                                            .child("Keyboard Shortcuts"),
+                                    ),
                             )
                             .child(
-                                div()
-                                    .id("close-shortcuts")
-                                    .cursor_pointer()
+                                widgets::m3_icon_button(t, "close-shortcuts", Icon::Close, false)
+                                    .tooltip(widgets::tip(t, "Close shortcuts sheet (?)"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.show_shortcuts = false;
                                         cx.notify();
-                                    }))
-                                    .child(Icon::Close.render(16.0, t.on_surface_variant)),
+                                    })),
                             ),
                     )
                     .child(pills),
@@ -2031,7 +2213,7 @@ impl Render for StudioView {
                             .items_center()
                             .gap(px(6.0))
                             .child(
-                                widgets::m3_button(t, "saved-play", "Play Video", Some(Icon::Videocam), true)
+                                widgets::m3_button(t, "saved-play", "Play Video", Some(Icon::Play), true)
                                     .on_click(cx.listener(move |_, _, _, _| {
                                         open_with_xdg(&play_path);
                                     })),
@@ -2300,15 +2482,13 @@ impl Render for StudioView {
                 let mut tab_bar = div()
                     .w_full()
                     .min_w_0()
-                    .p(px(5.0))
-                    .rounded(px(14.0))
+                    .p(px(4.0))
+                    .rounded_full()
                     .bg(t.surface_low)
-                    .border_1()
-                    .border_color(t.outline_subtle)
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(4.0));
+                    .gap(px(3.0));
                 for &tab in AdvancedTab::ALL {
                     let selected = self.adv_tab == tab;
                     let hover_bg = if selected {
@@ -2320,13 +2500,13 @@ impl Render for StudioView {
                         div()
                             .id(("adv-subtab", tab as usize))
                             .flex_shrink_0()
-                            .h(t.s(32.0))
-                            .px(t.s(12.0))
-                            .rounded(px(10.0))
+                            .h(t.s(34.0))
+                            .px(t.s(14.0))
+                            .rounded_full()
                             .bg(if selected {
                                 t.primary_container
                             } else {
-                                t.surface_low
+                                gpui::rgba(0x00000000)
                             })
                             .hover(move |s| s.bg(hover_bg))
                             .active(|s| s.opacity(0.85))
@@ -2402,7 +2582,8 @@ impl Render for StudioView {
 
         content = content.child(animated_view);
 
-        let main_col = div()
+        let mut main_col = div()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -2413,6 +2594,65 @@ impl Render for StudioView {
             .child(top_bar)
             .child(content)
             .child(transport::render_transport_bar(self, cx));
+
+        if let Some(notice) = &self.status_notice {
+            let snackbar = div()
+                .id("m3-floating-snackbar")
+                .absolute()
+                .right(t.pad(24.0))
+                .bottom(t.s(86.0))
+                .max_w(t.s(420.0))
+                .px(t.pad(14.0))
+                .py(t.pad(9.0))
+                .rounded_full()
+                .bg(t.secondary_container)
+                .shadow_lg()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(Icon::Check.render(t.icon(15.0), t.on_secondary_container))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(t.on_secondary_container)
+                        .child(notice.clone()),
+                )
+                .child(
+                    div()
+                        .id("m3-snackbar-dismiss")
+                        .flex_shrink_0()
+                        .w(px(24.0))
+                        .h(px(24.0))
+                        .rounded_full()
+                        .hover(move |s| s.bg(t.secondary_container_hover))
+                        .active(|s| s.opacity(0.82))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.status_notice = None;
+                            this.snackbar_seen = None;
+                            this.snackbar_deadline = None;
+                            cx.notify();
+                        }))
+                        .child(Icon::Close.render(14.0, t.on_secondary_container)),
+                )
+                .with_animation(
+                    ("m3-snackbar-enter", self.snackbar_gen),
+                    Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                    |el, delta| el.opacity(delta).mb(px(8.0 * (1.0 - delta))),
+                );
+            main_col = main_col.child(snackbar);
+        }
 
         let mut root = div()
             .relative()
@@ -2719,4 +2959,69 @@ fn attach_csd_resize_handles(mut root: gpui::Div, tiling: Tiling) -> gpui::Div {
     }
 
     root
+}
+
+fn pick_folder_native_fallback(
+    start_dir: &std::path::Path,
+    prefer_kde: bool,
+) -> Result<Option<PathBuf>, String> {
+    let start_str = start_dir.display().to_string();
+    let zenity_start = if start_str.ends_with('/') {
+        start_str.clone()
+    } else {
+        format!("{start_str}/")
+    };
+
+    let order: &[&str] = if prefer_kde {
+        &["kdialog", "zenity", "yad"]
+    } else {
+        &["zenity", "kdialog", "yad"]
+    };
+
+    for &tool in order {
+        let mut cmd = std::process::Command::new(tool);
+        match tool {
+            "kdialog" => {
+                cmd.args([
+                    "--title",
+                    "Choose Folder to Save Recordings",
+                    "--getexistingdirectory",
+                    &start_str,
+                ]);
+            }
+            "zenity" => {
+                cmd.args([
+                    "--file-selection",
+                    "--directory",
+                    "--title=Choose Folder to Save Recordings",
+                    &format!("--filename={zenity_start}"),
+                ]);
+            }
+            "yad" => {
+                cmd.args([
+                    "--file",
+                    "--directory",
+                    "--title=Choose Folder to Save Recordings",
+                    &format!("--filename={zenity_start}"),
+                ]);
+            }
+            _ => continue,
+        }
+
+        match cmd.output() {
+            Ok(out) => {
+                if out.status.success() {
+                    let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !chosen.is_empty() {
+                        return Ok(Some(PathBuf::from(chosen)));
+                    }
+                }
+                return Ok(None);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => continue,
+        }
+    }
+
+    Err("No folder picker available; install xdg-desktop-portal-gtk or type path in Settings -> Output".into())
 }

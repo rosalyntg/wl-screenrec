@@ -3,6 +3,7 @@ use gpui::{Rgba, Styled, Svg, px, svg};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Record,
+    Play,
     Stop,
     Replay,
     Display,
@@ -31,6 +32,7 @@ impl Icon {
     pub const fn bytes(self) -> &'static [u8] {
         match self {
             Self::Record => include_bytes!("../assets/icons/record.svg"),
+            Self::Play => include_bytes!("../assets/icons/play_arrow.svg"),
             Self::Stop => include_bytes!("../assets/icons/stop.svg"),
             Self::Replay => include_bytes!("../assets/icons/replay.svg"),
             Self::Display => include_bytes!("../assets/icons/display.svg"),
