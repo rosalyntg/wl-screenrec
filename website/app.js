@@ -2,9 +2,9 @@
   "use strict";
 
   const FORK_REPO = "rry0ku/wl-screenrec";
-  const UPSTREAM_REPO = "rosalyntg/wl-screenrec";
   const RELEASES_PAGE = `https://github.com/${FORK_REPO}/releases`;
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const SYNC_DATA = window.WL_SCREENREC_DATA || {};
 
   // 1. Mobile Navigation Drawer
   const mobileBtn = document.getElementById("mobile-menu-btn");
@@ -111,72 +111,82 @@
     });
   });
 
-  // 3. Live GitHub Releases Sync + Direct Distro Downloads
+  // 3. Live GitHub Releases Sync + Interactive Distro Selector
   const distroCatalog = [
     {
       id: "arch",
-      family: "arch",
       label: "Arch Linux",
-      sub: "CachyOS, EndeavourOS, Manjaro (.pkg.tar.zst)",
+      sub: "CachyOS, EndeavourOS, Manjaro",
+      ext: ".pkg.tar.zst",
       match: (name) => name.endsWith(".pkg.tar.zst"),
       command: (file) => `sudo pacman -U ${file}`,
       fallbackFile: "wl-screenrec-studio-*.pkg.tar.zst",
     },
     {
       id: "debian",
-      family: "deb",
       label: "Debian Trixie",
-      sub: "Debian 13+ (.deb)",
+      sub: "Debian 13+",
+      ext: ".deb",
       match: (name) => name.endsWith("_debian-trixie.deb"),
       command: (file) => `sudo apt install ./${file}`,
       fallbackFile: "wl-screenrec_*_debian-trixie.deb",
     },
     {
       id: "ubuntu",
-      family: "deb",
       label: "Ubuntu 24.04+",
-      sub: "Pop!_OS, Linux Mint (.deb)",
+      sub: "Pop!_OS, Linux Mint",
+      ext: ".deb",
       match: (name) => name.endsWith("_ubuntu-24.04.deb"),
       command: (file) => `sudo apt install ./${file}`,
       fallbackFile: "wl-screenrec_*_ubuntu-24.04.deb",
     },
     {
       id: "fedora",
-      family: "rpm",
       label: "Fedora",
-      sub: "Workstation & KDE Spin (.rpm)",
+      sub: "Workstation & KDE Spin",
+      ext: ".rpm",
       match: (name) => name.endsWith(".fedora.rpm"),
       command: (file) => `sudo dnf install ./${file}`,
       fallbackFile: "wl-screenrec-*.fedora.rpm",
     },
     {
       id: "opensuse",
-      family: "rpm",
       label: "openSUSE Tumbleweed",
-      sub: "Rolling Tumbleweed (.rpm)",
+      sub: "Rolling release",
+      ext: ".rpm",
       match: (name) => name.endsWith(".opensuse-tumbleweed.rpm"),
       command: (file) => `sudo zypper install ./${file}`,
       fallbackFile: "wl-screenrec-*.opensuse-tumbleweed.rpm",
     },
     {
       id: "tarball",
-      family: "other",
       label: "Generic Linux",
-      sub: "Portable archive with install.sh (.tar.gz)",
+      sub: "Portable archive + install.sh",
+      ext: ".tar.gz",
       match: (name) => name.endsWith("-linux-x86_64.tar.gz"),
-      command: (file) => `tar -xzf ${file} && cd ${file.replace(/\.tar\.gz$/, "")} && sudo ./install.sh`,
+      command: (file) =>
+        `tar -xzf ${file} && cd ${file.replace(/\.tar\.gz$/, "")} && sudo ./install.sh`,
       fallbackFile: "wl-screenrec-*-linux-x86_64.tar.gz",
     },
   ];
 
-  const installRowsContainer = document.getElementById("install-rows");
-  const releaseSyncStatus = document.getElementById("release-sync-status");
+  const distroRail = document.getElementById("distro-rail");
+  const distroDetail = document.getElementById("distro-detail");
+  const detailSub = document.getElementById("detail-sub");
+  const detailTitle = document.getElementById("detail-title");
+  const detailSize = document.getElementById("detail-size");
+  const detailFilename = document.getElementById("detail-filename");
+  const detailDlBtn = document.getElementById("detail-dl-btn");
+  const detailHint = document.getElementById("detail-hint");
+  const detailCmd = document.getElementById("detail-cmd");
+  const detailCopyBtn = document.getElementById("detail-copy-btn");
   const releaseMetaLine = document.getElementById("release-meta-line");
   const releasePrimaryLink = document.getElementById("release-primary-link");
   const releaseChecksumsLink = document.getElementById("release-checksums-link");
   const copyAnnounce = document.getElementById("copy-announce");
-  const familyTabs = Array.from(document.querySelectorAll("[data-family]"));
-  let activeFamily = "all";
+
+  let activeDistroIndex = 0;
+  let resolvedDistros = [];
 
   function formatBytes(bytes) {
     if (!Number.isFinite(bytes) || bytes <= 0) return "";
@@ -184,58 +194,82 @@
     return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`;
   }
 
-  function applyFamilyFilter() {
-    if (!installRowsContainer) return;
-    installRowsContainer.querySelectorAll(".install-row").forEach((row) => {
-      const tag = row.getAttribute("data-family-tag");
-      row.hidden = activeFamily !== "all" && tag !== activeFamily;
-    });
-  }
-
-  familyTabs.forEach((tab) => {
-    tab.addEventListener("click", () => {
-      activeFamily = tab.getAttribute("data-family") || "all";
-      familyTabs.forEach((t) => {
-        const active = t === tab;
-        t.classList.toggle("is-active", active);
-        t.setAttribute("aria-selected", String(active));
-      });
-      applyFamilyFilter();
-    });
+  detailCopyBtn?.addEventListener("click", async () => {
+    const cmd = detailCopyBtn.getAttribute("data-copy");
+    if (!cmd) return;
+    try {
+      await navigator.clipboard.writeText(cmd);
+      detailCopyBtn.textContent = "Copied";
+      if (copyAnnounce) copyAnnounce.textContent = `Copied: ${cmd}`;
+    } catch (_) {
+      if (detailCmd) {
+        const range = document.createRange();
+        range.selectNodeContents(detailCmd);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+      }
+      detailCopyBtn.textContent = "Selected";
+      if (copyAnnounce) copyAnnounce.textContent = "Command selected. Press Control C to copy.";
+    }
+    window.setTimeout(() => {
+      detailCopyBtn.textContent = "Copy";
+    }, 2000);
   });
 
-  function bindCopyButtons(scope) {
-    scope.querySelectorAll(".copy-chip").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const cmd = btn.getAttribute("data-copy");
-        if (!cmd) return;
-        try {
-          await navigator.clipboard.writeText(cmd);
-          btn.textContent = "Copied";
-          if (copyAnnounce) copyAnnounce.textContent = `Copied: ${cmd}`;
-        } catch (_) {
-          const codeEl = btn.previousElementSibling;
-          if (codeEl) {
-            const range = document.createRange();
-            range.selectNodeContents(codeEl);
-            const sel = window.getSelection();
-            sel?.removeAllRanges();
-            sel?.addRange(range);
-          }
-          btn.textContent = "Selected";
-          if (copyAnnounce) copyAnnounce.textContent = "Command selected. Press Control C to copy.";
+  function selectDistro(idx) {
+    const item = resolvedDistros[idx];
+    if (!item || !distroRail) return;
+    activeDistroIndex = idx;
+
+    const rows = Array.from(distroRail.querySelectorAll(".distro-option"));
+    rows.forEach((row, i) => {
+      const selected = i === idx;
+      row.classList.toggle("is-active", selected);
+      const btn = row.querySelector(".distro-select");
+      if (btn) {
+        btn.setAttribute("aria-selected", String(selected));
+        btn.setAttribute("tabindex", selected ? "0" : "-1");
+        if (selected && distroDetail) {
+          distroDetail.setAttribute("aria-labelledby", btn.id);
         }
-        window.setTimeout(() => {
-          btn.textContent = "Copy";
-        }, 2000);
-      });
+      }
     });
+
+    if (detailSub) detailSub.textContent = item.sub;
+    if (detailTitle) detailTitle.textContent = item.label;
+    if (detailSize) {
+      if (item.sizeText) {
+        detailSize.textContent = item.sizeText;
+        detailSize.hidden = false;
+      } else {
+        detailSize.hidden = true;
+      }
+    }
+    if (detailFilename) detailFilename.textContent = item.filename;
+    if (detailDlBtn instanceof HTMLAnchorElement) {
+      detailDlBtn.href = item.downloadUrl;
+      if (item.matched) {
+        detailDlBtn.setAttribute("download", item.filename);
+        detailDlBtn.textContent = `Download ${item.ext}`;
+      } else {
+        detailDlBtn.removeAttribute("download");
+        detailDlBtn.textContent = "Open GitHub Releases";
+      }
+    }
+    if (detailHint) {
+      detailHint.textContent = item.matched
+        ? "Direct package from GitHub Releases"
+        : "Download package from the GitHub Releases page";
+    }
+    if (detailCmd) detailCmd.textContent = item.cmd;
+    if (detailCopyBtn) detailCopyBtn.setAttribute("data-copy", item.cmd);
   }
 
-  function renderDistroRows(release) {
-    if (!installRowsContainer) return;
+  function renderDistroPicker(release) {
+    if (!distroRail) return;
     const assets = Array.isArray(release?.assets) ? release.assets : [];
-    installRowsContainer.textContent = "";
+    distroRail.textContent = "";
 
     const checksumAsset = assets.find((a) => a.name === "SHA256SUMS.txt");
     if (checksumAsset && releaseChecksumsLink instanceof HTMLAnchorElement) {
@@ -243,149 +277,113 @@
       releaseChecksumsLink.hidden = false;
     }
 
-    for (const entry of distroCatalog) {
+    resolvedDistros = distroCatalog.map((entry) => {
       const matched = assets.find((a) => typeof a.name === "string" && entry.match(a.name));
       const filename = matched ? matched.name : entry.fallbackFile;
-      const cmd = entry.command(filename);
+      const sizeText = matched?.size_label || (matched?.size ? formatBytes(matched.size) : "");
+      return {
+        ...entry,
+        matched: Boolean(matched),
+        filename,
+        sizeText,
+        downloadUrl: matched ? matched.browser_download_url : release?.html_url || RELEASES_PAGE,
+        cmd: entry.command(filename),
+      };
+    });
 
+    resolvedDistros.forEach((item, idx) => {
       const row = document.createElement("div");
-      row.className = "install-row";
-      row.setAttribute("data-family-tag", entry.family);
+      row.className = "distro-option";
 
-      const head = document.createElement("div");
-      head.className = "row-head";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.setAttribute("role", "tab");
+      btn.id = `distro-tab-${item.id}`;
+      btn.className = "distro-select";
+      btn.setAttribute("aria-controls", "distro-detail");
 
-      const info = document.createElement("div");
-      info.className = "row-info";
+      const main = document.createElement("span");
+      main.className = "distro-opt-main";
 
-      const labelLine = document.createElement("div");
-      labelLine.className = "row-label-line";
+      const name = document.createElement("span");
+      name.className = "distro-opt-name";
+      name.textContent = item.label;
 
-      const labelSpan = document.createElement("span");
-      labelSpan.className = "row-label";
-      labelSpan.textContent = entry.label;
-      labelLine.appendChild(labelSpan);
+      const sub = document.createElement("span");
+      sub.className = "distro-opt-sub";
+      sub.textContent = item.sub;
 
-      if (matched?.size) {
-        const sizePill = document.createElement("span");
-        sizePill.className = "size-pill";
-        sizePill.textContent = formatBytes(matched.size);
-        labelLine.appendChild(sizePill);
-      }
+      main.appendChild(name);
+      main.appendChild(sub);
 
-      const subSpan = document.createElement("span");
-      subSpan.className = "row-sub";
-      subSpan.textContent = matched ? matched.name : entry.sub;
+      const ext = document.createElement("span");
+      ext.className = "distro-opt-ext";
+      ext.textContent = item.sizeText || item.ext;
 
-      info.appendChild(labelLine);
-      info.appendChild(subSpan);
+      btn.appendChild(main);
+      btn.appendChild(ext);
 
-      const dlLink = document.createElement("a");
-      dlLink.className = matched ? "btn-dl-asset" : "btn-dl-asset is-secondary";
-      dlLink.href = matched ? matched.browser_download_url : release?.html_url || RELEASES_PAGE;
-      dlLink.target = "_blank";
-      dlLink.rel = "noopener noreferrer";
-      if (matched) {
-        dlLink.setAttribute("download", matched.name);
-        dlLink.textContent = "Download";
-      } else {
-        dlLink.textContent = "Releases page";
-      }
-
-      head.appendChild(info);
-      head.appendChild(dlLink);
-
-      const cmdWrap = document.createElement("div");
-      cmdWrap.className = "row-cmd";
-
-      const code = document.createElement("code");
-      code.textContent = cmd;
-
-      const copyBtn = document.createElement("button");
-      copyBtn.type = "button";
-      copyBtn.className = "copy-chip";
-      copyBtn.setAttribute("data-copy", cmd);
-      copyBtn.textContent = "Copy";
-
-      cmdWrap.appendChild(code);
-      cmdWrap.appendChild(copyBtn);
-
-      row.appendChild(head);
-      row.appendChild(cmdWrap);
-      installRowsContainer.appendChild(row);
-    }
-
-    bindCopyButtons(installRowsContainer);
-    applyFamilyFilter();
-  }
-
-  async function syncGithubReleases() {
-    try {
-      const res = await fetch(`https://api.github.com/repos/${FORK_REPO}/releases?per_page=1`, {
-        headers: { Accept: "application/vnd.github+json" },
+      btn.addEventListener("click", () => selectDistro(idx));
+      btn.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowDown" || e.key === "ArrowRight") {
+          e.preventDefault();
+          const next = (idx + 1) % resolvedDistros.length;
+          selectDistro(next);
+          distroRail.querySelectorAll(".distro-select")[next]?.focus();
+        } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
+          e.preventDefault();
+          const prev = (idx - 1 + resolvedDistros.length) % resolvedDistros.length;
+          selectDistro(prev);
+          distroRail.querySelectorAll(".distro-select")[prev]?.focus();
+        }
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const list = await res.json();
-      const latest = Array.isArray(list) ? list[0] : null;
 
-      if (!latest) {
-        if (releaseSyncStatus) {
-          releaseSyncStatus.textContent = "No tagged release published yet. Packages appear here automatically once a v* tag is pushed.";
-        }
-        if (releaseMetaLine) {
-          releaseMetaLine.textContent = "Awaiting first tagged release on GitHub";
-        }
-        renderDistroRows(null);
-        return;
-      }
+      row.appendChild(btn);
+      distroRail.appendChild(row);
+    });
 
-      const tag = latest.tag_name || latest.name || "Latest";
-      const pubDate = latest.published_at
-        ? new Date(latest.published_at).toLocaleDateString(undefined, {
-            year: "numeric",
-            month: "short",
-            day: "numeric",
-          })
-        : "";
-      const assetCount = Array.isArray(latest.assets) ? latest.assets.length : 0;
-
-      if (releaseSyncStatus) {
-        releaseSyncStatus.textContent = pubDate
-          ? `Synced with GitHub Release ${tag} (${pubDate}, ${assetCount} assets)`
-          : `Synced with GitHub Release ${tag} (${assetCount} assets)`;
-      }
-      if (releaseMetaLine) {
-        releaseMetaLine.textContent = `Latest release: ${tag} · Direct downloads from GitHub`;
-      }
-      if (releasePrimaryLink instanceof HTMLAnchorElement && latest.html_url) {
-        releasePrimaryLink.href = latest.html_url;
-        releasePrimaryLink.textContent = `Release Notes (${tag})`;
-      }
-
-      renderDistroRows(latest);
-    } catch (_) {
-      if (releaseSyncStatus) {
-        releaseSyncStatus.textContent = "Live GitHub release sync unavailable right now; download packages directly from GitHub Releases.";
-      }
-      renderDistroRows(null);
-    }
+    selectDistro(activeDistroIndex);
   }
 
-  // 4. Live GitHub Contributors Sync with Real PFPs (Fork + Upstream merged)
+  function initReleases() {
+    const latest = SYNC_DATA.release || null;
+    if (!latest) {
+      if (releaseMetaLine) {
+        releaseMetaLine.textContent = "Awaiting first release";
+        releaseMetaLine.hidden = false;
+      }
+      renderDistroPicker(null);
+      return;
+    }
+
+    const tag = latest.tag_name || latest.name || "Latest";
+    const pubDate = latest.published_at
+      ? new Date(latest.published_at).toLocaleDateString(undefined, {
+          year: "numeric",
+          month: "short",
+          day: "numeric",
+        })
+      : "";
+
+    if (releaseMetaLine) {
+      releaseMetaLine.textContent = pubDate ? `${tag} · ${pubDate}` : tag;
+      releaseMetaLine.hidden = false;
+    }
+    if (releasePrimaryLink instanceof HTMLAnchorElement && latest.html_url) {
+      releasePrimaryLink.href = latest.html_url;
+      releasePrimaryLink.textContent = `Release notes (${tag})`;
+    }
+
+    renderDistroPicker(latest);
+  }
+
+  // 4. Contributors Roster (Zero rate-limit static snapshot synced by GitHub Actions)
   const contribContainer = document.getElementById("contrib-list-container");
-  const contribSyncStatus = document.getElementById("contrib-sync-status");
   const contribCountLabel = document.getElementById("contrib-count-label");
 
-  async function fetchRepoContributors(repo) {
-    const res = await fetch(`https://api.github.com/repos/${repo}/contributors?per_page=50`, {
-      headers: { Accept: "application/vnd.github+json" },
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    return Array.isArray(data) ? data : [];
-  }
-
   function sizedAvatar(url, size) {
+    if (!url) return "";
+    if (url.includes("size=") || url.includes("s=")) return url;
     return url.includes("?") ? `${url}&s=${size}` : `${url}?s=${size}`;
   }
 
@@ -394,21 +392,21 @@
     contribContainer.textContent = "";
 
     if (!list.length) {
-      const empty = document.createElement("div");
-      empty.className = "state-message";
+      const empty = document.createElement("p");
+      empty.className = "contrib-state-msg";
       empty.innerHTML =
-        'No contributor profiles returned. View contributors directly on <a href="https://github.com/rry0ku/wl-screenrec/graphs/contributors" target="_blank" rel="noopener noreferrer">GitHub</a>.';
+        'All contributors are listed above. View full commit history on <a href="https://github.com/rry0ku/wl-screenrec/graphs/contributors" target="_blank" rel="noopener noreferrer">GitHub</a>.';
       contribContainer.appendChild(empty);
       return;
     }
 
     const ul = document.createElement("ul");
-    ul.className = "contrib-grid";
+    ul.className = "contrib-roster";
 
     for (const person of list) {
       const li = document.createElement("li");
       const link = document.createElement("a");
-      link.className = "contrib-card";
+      link.className = "contrib-person";
       link.href = person.html_url;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
@@ -422,7 +420,7 @@
       img.loading = "lazy";
 
       const meta = document.createElement("span");
-      meta.className = "contrib-meta";
+      meta.className = "contrib-person-meta";
 
       const login = document.createElement("span");
       login.className = "contrib-login";
@@ -446,68 +444,74 @@
     contribContainer.appendChild(ul);
   }
 
-  async function syncContributors() {
-    try {
-      const results = await Promise.allSettled([
-        fetchRepoContributors(FORK_REPO),
-        fetchRepoContributors(UPSTREAM_REPO),
-      ]);
-
-      const merged = new Map();
-      for (const r of results) {
-        if (r.status !== "fulfilled") continue;
-        for (const item of r.value) {
-          if (!item || !item.login || item.type === "Bot") continue;
-          const key = item.login.toLowerCase();
-          const existing = merged.get(key);
-          if (!existing || item.contributions > existing.contributions) {
-            merged.set(key, {
-              login: item.login,
-              avatar_url: item.avatar_url,
-              html_url: item.html_url,
-              contributions: item.contributions || 0,
-            });
-          }
-        }
-      }
-
-      const sorted = Array.from(merged.values()).sort(
-        (a, b) => b.contributions - a.contributions
-      );
-
-      if (sorted.length === 0) throw new Error("Empty contributor response");
-
-      // Refresh featured maintainer PFPs directly from live API response when available
-      const pfpUpstream = document.getElementById("pfp-upstream");
-      const pfpGui = document.getElementById("pfp-gui");
-      const upstreamPerson = merged.get("rosalyntg") || merged.get("russelltg");
-      const guiPerson = merged.get("rry0ku");
-      if (upstreamPerson && pfpUpstream instanceof HTMLImageElement) {
-        pfpUpstream.src = sizedAvatar(upstreamPerson.avatar_url, 128);
-      }
-      if (guiPerson && pfpGui instanceof HTMLImageElement) {
-        pfpGui.src = sizedAvatar(guiPerson.avatar_url, 128);
-      }
-
-      if (contribSyncStatus) {
-        contribSyncStatus.textContent = "Synced live from GitHub (core + GPUI studio)";
-      }
-      if (contribCountLabel) {
-        contribCountLabel.textContent = `${sorted.length} contributors`;
-      }
-      renderContributorsGrid(sorted);
-    } catch (_) {
-      if (contribSyncStatus) {
-        contribSyncStatus.textContent = "Could not reach GitHub API right now.";
-      }
-      if (contribCountLabel) {
-        contribCountLabel.textContent = "GitHub";
-      }
+  function initContributors() {
+    const list = Array.isArray(SYNC_DATA.contributors) ? SYNC_DATA.contributors : [];
+    if (!list.length) {
+      if (contribCountLabel) contribCountLabel.textContent = "GitHub";
       if (contribContainer) {
         contribContainer.innerHTML =
-          '<div class="state-message">GitHub API rate limit or offline connection prevented loading live contributor avatars. <a href="https://github.com/rry0ku/wl-screenrec/graphs/contributors" target="_blank" rel="noopener noreferrer">Open contributors on GitHub</a>.</div>';
+          '<p class="contrib-state-msg">View all contributors on <a href="https://github.com/rry0ku/wl-screenrec/graphs/contributors" target="_blank" rel="noopener noreferrer">GitHub</a>.</p>';
+      }
+      return;
+    }
+
+    const sorted = [...list].sort((a, b) => (b.contributions || 0) - (a.contributions || 0));
+    const byLogin = new Map(sorted.map((p) => [p.login.toLowerCase(), p]));
+
+    const pfpUpstream = document.getElementById("pfp-upstream");
+    const pfpGui = document.getElementById("pfp-gui");
+    const commitsUpstream = document.getElementById("commits-upstream");
+    const commitsUpstreamUnit = document.getElementById("commits-upstream-unit");
+    const commitsUpstreamWrap = document.getElementById("commits-upstream-wrap");
+    const commitsGui = document.getElementById("commits-gui");
+    const commitsGuiUnit = document.getElementById("commits-gui-unit");
+    const commitsGuiWrap = document.getElementById("commits-gui-wrap");
+    const tallies = document.getElementById("contrib-tallies");
+    const tallyPeople = document.getElementById("tally-people");
+    const tallyCommits = document.getElementById("tally-commits");
+
+    const upstreamPerson = byLogin.get("rosalyntg") || byLogin.get("russelltg");
+    const guiPerson = byLogin.get("rry0ku");
+
+    if (upstreamPerson) {
+      if (pfpUpstream instanceof HTMLImageElement) {
+        pfpUpstream.src = sizedAvatar(upstreamPerson.avatar_url, 160);
+      }
+      if (commitsUpstream && commitsUpstreamWrap) {
+        commitsUpstream.textContent = String(upstreamPerson.contributions);
+        if (commitsUpstreamUnit) {
+          commitsUpstreamUnit.textContent =
+            upstreamPerson.contributions === 1 ? "commit" : "commits";
+        }
+        commitsUpstreamWrap.hidden = false;
       }
     }
+    if (guiPerson) {
+      if (pfpGui instanceof HTMLImageElement) {
+        pfpGui.src = sizedAvatar(guiPerson.avatar_url, 160);
+      }
+      if (commitsGui && commitsGuiWrap) {
+        commitsGui.textContent = String(guiPerson.contributions);
+        if (commitsGuiUnit) {
+          commitsGuiUnit.textContent =
+            guiPerson.contributions === 1 ? "commit" : "commits";
+        }
+        commitsGuiWrap.hidden = false;
+      }
+    }
+
+    const featuredLogins = new Set(["rosalyntg", "russelltg", "rry0ku"]);
+    const community = sorted.filter((p) => !featuredLogins.has(p.login.toLowerCase()));
+    const totalCommits = sorted.reduce((sum, p) => sum + (p.contributions || 0), 0);
+
+    if (tallyPeople) tallyPeople.textContent = String(sorted.length);
+    if (tallyCommits) tallyCommits.textContent = String(totalCommits);
+    if (tallies) tallies.hidden = false;
+
+    if (contribCountLabel) {
+      contribCountLabel.textContent = `${community.length} people`;
+    }
+    renderContributorsGrid(community);
   }
 
   // 5. Scroll Reveal & Benchmark Bars
@@ -547,6 +551,6 @@
     benchSplit?.classList.add("is-visible");
   }
 
-  syncGithubReleases();
-  syncContributors();
+  initReleases();
+  initContributors();
 })();

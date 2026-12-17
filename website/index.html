@@ -6,7 +6,7 @@
   <title>WL ScreenRec | Hardware-Accelerated Wayland Screen Recorder &amp; GPUI Studio</title>
   <meta
     name="description"
-    content="Zero-copy DMA-BUF Wayland screen recorder paired with a native Rust GPUI studio GUI. 2.5% CPU at 4Kp60, live preview, webcam overlay, per-app PipeWire audio, and native Linux packages."
+    content="Zero-copy DMA-BUF Wayland screen recorder paired with a native Rust GPUI studio GUI. ~2.5% CPU at 4Kp60, live preview, webcam overlay, per-app PipeWire audio, and native Linux packages."
   />
   <link rel="icon" type="image/png" href="assets/logo.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -16,15 +16,20 @@
     rel="stylesheet"
   />
   <link rel="stylesheet" href="styles.css" />
+  <script src="data/github-sync.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
 
-  <div class="hero-backdrop" aria-hidden="true">
-    <div class="mesh-glow glow-crimson"></div>
-    <div class="mesh-glow glow-coral"></div>
-    <div class="mesh-glow glow-teal"></div>
+  <div class="hero-stage-bg" aria-hidden="true">
+    <svg class="viewfinder-rings" viewBox="0 0 960 560" fill="none">
+      <circle cx="480" cy="180" r="140" stroke="currentColor" stroke-width="1" />
+      <circle cx="480" cy="180" r="240" stroke="currentColor" stroke-width="1" />
+      <circle cx="480" cy="180" r="350" stroke="currentColor" stroke-width="1" stroke-dasharray="4 8" />
+      <line x1="120" y1="180" x2="220" y2="180" stroke="currentColor" stroke-width="1" />
+      <line x1="740" y1="180" x2="840" y2="180" stroke="currentColor" stroke-width="1" />
+    </svg>
   </div>
 
   <header class="top-nav-wrap">
@@ -46,7 +51,7 @@
 
       <div class="nav-right">
         <a
-          class="gh-pill"
+          class="gh-link"
           href="https://github.com/rry0ku/wl-screenrec"
           target="_blank"
           rel="noopener noreferrer"
@@ -57,7 +62,7 @@
           <span>GitHub</span>
         </a>
 
-        <a class="cta-pill-sm" href="#download">Download</a>
+        <a class="cta-primary-sm" href="#download">Download</a>
 
         <button
           type="button"
@@ -77,7 +82,7 @@
       <a href="#features">Features</a>
       <a href="#benchmarks">Benchmarks</a>
       <a href="#contributors">Contributors</a>
-      <a href="https://github.com/rry0ku/wl-screenrec" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
+      <a href="https://github.com/rry0ku/wl-screenrec" target="_blank" rel="noopener noreferrer">GitHub repository</a>
     </div>
   </header>
 
@@ -85,61 +90,59 @@
     <!-- SECTION 1: HERO -->
     <section class="hero" id="top" aria-labelledby="hero-title">
       <div class="hero-mark">
-        <img src="assets/logo.png" alt="WL ScreenRec red concentric logo" width="82" height="82" />
+        <img src="assets/logo.png" alt="WL ScreenRec red concentric logo" width="80" height="80" />
       </div>
 
       <h1 id="hero-title" class="hero-title">WL ScreenRec</h1>
 
       <p class="hero-sub">
-        A hardware-accelerated Wayland screen recorder with an actual native Rust GUI.
-        Yes, one finally exists, and it is still rarer than a smooth NVIDIA kernel update.
+        A hardware-accelerated Wayland screen recorder with a native Rust GUI.
+        Yes, one actually exists, and it is still rarer than a smooth NVIDIA kernel update.
       </p>
 
       <div class="hero-actions">
-        <a class="btn-m3-filled" href="#download">Download for Linux</a>
+        <a class="btn-primary" href="#download">Download for Linux</a>
         <a
-          class="btn-m3-tonal"
+          class="btn-secondary"
           href="https://github.com/rry0ku/wl-screenrec"
           target="_blank"
           rel="noopener noreferrer"
         >
-          <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
             <path fill="currentColor" d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.04 11.04 0 0 1 5.78 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.69 5.4-5.25 5.68.41.36.78 1.06.78 2.13 0 1.54-.01 2.78-.01 3.16 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z" />
           </svg>
-          <span>Source</span>
+          <span>View source</span>
         </a>
       </div>
 
       <p class="hero-meta">
         <span>Pure Rust + GPUI</span>
-        <span aria-hidden="true">&middot;</span>
+        <span aria-hidden="true">/</span>
         <span>Wayland DMA-BUF + VAAPI</span>
-        <span aria-hidden="true">&middot;</span>
+        <span aria-hidden="true">/</span>
         <span>Apache-2.0</span>
       </p>
     </section>
 
-    <!-- SECTION 2: STUDIO PREVIEW -->
+    <!-- SECTION 2: STUDIO PREVIEW (FLOATING NATIVE WINDOW, ZERO NESTED CHROME) -->
     <section class="preview-section" id="preview" aria-label="Interactive WL ScreenRec Studio Preview">
-      <figure class="app-window-frame">
-        <div class="window-toolbar">
-          <div class="window-tabs" role="tablist" aria-label="Switch WL ScreenRec GUI view">
-            <button type="button" role="tab" id="view-tab-0" class="win-tab is-active" aria-selected="true" aria-controls="studio-stage-panel" data-view-idx="0">
-              Record Studio
-            </button>
-            <button type="button" role="tab" id="view-tab-1" class="win-tab" aria-selected="false" aria-controls="studio-stage-panel" data-view-idx="1">
-              Themes &amp; Spectrum
-            </button>
-            <button type="button" role="tab" id="view-tab-2" class="win-tab" aria-selected="false" aria-controls="studio-stage-panel" data-view-idx="2">
-              Presets &amp; Profiles
-            </button>
-            <button type="button" role="tab" id="view-tab-3" class="win-tab" aria-selected="false" aria-controls="studio-stage-panel" data-view-idx="3">
-              Console &amp; CLI
-            </button>
-          </div>
-        </div>
+      <div class="preview-tabs-bar" role="tablist" aria-label="Switch WL ScreenRec GUI view">
+        <button type="button" role="tab" id="view-tab-0" class="win-tab is-active" aria-selected="true" aria-controls="studio-stage-panel" data-view-idx="0">
+          Record Studio
+        </button>
+        <button type="button" role="tab" id="view-tab-1" class="win-tab" aria-selected="false" aria-controls="studio-stage-panel" data-view-idx="1">
+          Themes &amp; Spectrum
+        </button>
+        <button type="button" role="tab" id="view-tab-2" class="win-tab" aria-selected="false" aria-controls="studio-stage-panel" data-view-idx="2">
+          Presets &amp; Profiles
+        </button>
+        <button type="button" role="tab" id="view-tab-3" class="win-tab" aria-selected="false" aria-controls="studio-stage-panel" data-view-idx="3">
+          Console &amp; CLI
+        </button>
+      </div>
 
-        <div class="window-viewport" id="studio-stage-panel" role="tabpanel" aria-labelledby="view-tab-0">
+      <figure class="studio-figure">
+        <div class="studio-window" id="studio-stage-panel" role="tabpanel" aria-labelledby="view-tab-0">
           <img
             id="studio-main-img"
             src="assets/1.png"
@@ -150,11 +153,15 @@
           />
         </div>
 
-        <figcaption class="window-caption-bar">
-          <span id="studio-caption-text">
+        <figcaption class="studio-caption">
+          <p id="studio-caption-text">
             Live Wayland viewfinder (wlr-screencopy + ext-image-copy-capture), native max-Hz capture, auto-active PipeWire audio, and instant replay controls.
-          </span>
-          <span class="caption-shortcut">F9 Record &middot; F10 Replay &middot; Space Pause preview</span>
+          </p>
+          <div class="studio-keys" aria-label="Studio keyboard shortcuts">
+            <span><kbd>F9</kbd> Record</span>
+            <span><kbd>F10</kbd> Replay</span>
+            <span><kbd>Space</kbd> Pause preview</span>
+          </div>
         </figcaption>
       </figure>
     </section>
@@ -176,304 +183,399 @@
       </ul>
 
       <div class="statement-pause">
-        <h2>One native studio. 2.5% CPU.</h2>
+        <h2>2.5% CPU at 4Kp60, with a native Rust interface.</h2>
         <p>
-          No Electron eating your RAM. No 14-flag terminal incantation to remember at midnight.
-          Pure Rust GPUI on top of zero-copy DMA-BUF + VAAPI capture.
+          Built with GPUI directly on top of <code>wl-screenrec</code>'s DMA-BUF and VAAPI pipeline,
+          so you get a live recording studio without running Electron or memorizing a 14-flag command.
         </p>
       </div>
     </section>
 
-    <!-- SECTION 4: LIVE GITHUB RELEASES DOWNLOADS -->
+    <!-- SECTION 4: LIVE GITHUB RELEASES DOWNLOADS (INTERACTIVE DISTRO STUDIO PICKER) -->
     <section class="section-block reveal" id="download" aria-labelledby="download-heading">
       <div class="section-top-bar">
-        <div>
+        <div class="download-heading-group">
           <h2 id="download-heading">Download</h2>
-          <p class="section-note" id="release-sync-status">Checking latest GitHub release...</p>
+          <span class="release-tag-inline" id="release-meta-line" hidden></span>
         </div>
-        <div class="segment-group" role="tablist" aria-label="Filter install packages by distro family">
-          <button type="button" role="tab" class="seg-btn is-active" aria-selected="true" data-family="all">All Distros</button>
-          <button type="button" role="tab" class="seg-btn" aria-selected="false" data-family="arch">Arch</button>
-          <button type="button" role="tab" class="seg-btn" aria-selected="false" data-family="deb">Debian / Ubuntu</button>
-          <button type="button" role="tab" class="seg-btn" aria-selected="false" data-family="rpm">Fedora / openSUSE</button>
+        <div class="download-top-links">
+          <a
+            class="text-link"
+            id="release-primary-link"
+            href="https://github.com/rry0ku/wl-screenrec/releases"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Release notes
+          </a>
+          <a
+            class="text-link mono-link"
+            id="release-checksums-link"
+            href="https://github.com/rry0ku/wl-screenrec/releases"
+            target="_blank"
+            rel="noopener noreferrer"
+            hidden
+          >
+            SHA256SUMS.txt
+          </a>
         </div>
       </div>
 
-      <div class="download-split">
-        <div class="download-lead">
-          <img src="assets/logo.png" alt="" width="48" height="48" class="lead-logo" />
-          <h3>WL ScreenRec for Linux</h3>
-          <p class="lead-version" id="release-meta-line">Synced directly with GitHub Releases</p>
-          <p class="lead-desc">
-            Every native package bundles <code>wl-screenrec</code>, <code>wl-screenrec-gui</code>,
-            desktop entry, icons, completions, and installs <code>slurp</code>,
-            <code>ffmpeg</code>, <code>pactl</code>, <code>notify-send</code>, and
-            <code>xdg-open</code> automatically.
-          </p>
-          <div class="lead-actions">
-            <a
-              class="btn-m3-filled"
-              id="release-primary-link"
-              href="https://github.com/rry0ku/wl-screenrec/releases"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              View Release Notes
-            </a>
-            <a
-              class="btn-checksum-link"
-              id="release-checksums-link"
-              href="https://github.com/rry0ku/wl-screenrec/releases"
-              target="_blank"
-              rel="noopener noreferrer"
-              hidden
-            >
-              SHA256SUMS.txt
-            </a>
+      <div class="download-stage" id="download-stage">
+        <div class="distro-rail" id="distro-rail" role="tablist" aria-label="Choose your Linux distribution">
+          <div class="state-message" id="releases-loading">
+            Loading packages from GitHub Releases...
           </div>
         </div>
 
-        <div class="hairline-card install-list" id="install-rows" aria-live="polite">
-          <div class="state-message" id="releases-loading">
-            Loading release assets from github.com/rry0ku/wl-screenrec...
+        <div class="distro-detail" id="distro-detail" role="tabpanel" aria-live="polite">
+          <div class="detail-head">
+            <div>
+              <span class="detail-kicker" id="detail-sub">Linux x86_64 package</span>
+              <h3 id="detail-title">WL ScreenRec</h3>
+            </div>
+            <span class="detail-size" id="detail-size" hidden></span>
           </div>
+
+          <p class="detail-filename" id="detail-filename">Fetching latest release package...</p>
+
+          <div class="detail-cta-row">
+            <a
+              class="btn-primary"
+              id="detail-dl-btn"
+              href="https://github.com/rry0ku/wl-screenrec/releases"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Download package
+            </a>
+            <span class="detail-hint" id="detail-hint">Direct binary from GitHub Releases</span>
+          </div>
+
+          <div class="detail-install-block">
+            <span class="install-step-label">Install command</span>
+            <div class="row-cmd">
+              <code id="detail-cmd">Loading install command...</code>
+              <button type="button" class="copy-chip" id="detail-copy-btn" data-copy="">Copy</button>
+            </div>
+          </div>
+
+          <p class="detail-includes">
+            Bundles <code>wl-screenrec</code>, <code>wl-screenrec-gui</code>, desktop entry, icons,
+            and shell completions. Native packages install <code>slurp</code>, <code>ffmpeg</code>,
+            <code>pactl</code>, <code>notify-send</code>, and <code>xdg-open</code> automatically.
+          </p>
         </div>
       </div>
       <p class="sr-only" id="copy-announce" aria-live="polite"></p>
     </section>
 
-    <!-- SECTION 5: FEATURES -->
-    <section class="section-block reveal" id="features" aria-labelledby="features-heading">
+    <!-- SECTION 5: FEATURES (OPEN-CANVAS EDITORIAL HIERARCHY) -->
+    <section class="section-block features-section reveal" id="features" aria-labelledby="features-heading">
       <div class="section-top-bar">
-        <h2 id="features-heading">Features</h2>
-        <p class="section-note">Every backend flag, zero skipped corners.</p>
+        <div>
+          <h2 id="features-heading">Features</h2>
+          <p class="section-note">
+            Covers every <code>wl-screenrec</code> CLI flag alongside live preview, audio routing, and webcam compositing.
+          </p>
+        </div>
       </div>
 
-      <div class="hairline-card features-matrix">
-        <article class="feature-cell">
-          <div class="cell-head">
-            <span class="cell-tag tag-primary">Capture</span>
-            <h3>Zero-Copy Wayland</h3>
-          </div>
-          <ul>
-            <li>Dual protocol: wlr-screencopy and ext-image-copy-capture</li>
-            <li>DMA-BUF straight to VAAPI (AVC, HEVC, VP8, VP9, AV1)</li>
-            <li>4:4:4 chroma (vuyx) and 10-bit (x2rgb10) pixel formats</li>
-            <li>Interactive slurp region picker and multi-monitor switching</li>
+      <div class="flagship-pair">
+        <article class="flagship-block">
+          <span class="spec-index">01 / Capture pipeline</span>
+          <h3>Zero-copy Wayland capture</h3>
+          <p class="flagship-summary">
+            Frames stay in GPU memory from compositor handoff through VAAPI encode, supporting both
+            <code>wlr-screencopy</code> and <code>ext-image-copy-capture</code>.
+          </p>
+          <ul class="spec-bullets">
+            <li>Hardware encode for AVC, HEVC, VP8, VP9, and AV1 over DMA-BUF</li>
+            <li>4:4:4 chroma (<code>vuyx</code>) and 10-bit (<code>x2rgb10</code>) pixel formats</li>
+            <li>Interactive <code>slurp</code> region selection and multi-monitor switching</li>
           </ul>
         </article>
 
-        <article class="feature-cell">
-          <div class="cell-head">
-            <span class="cell-tag tag-secondary">Preview</span>
-            <h3>Native Max-Hz &amp; Viewfinder</h3>
-          </div>
-          <ul>
-            <li>Probes active display Hz up to 144, 165, 240, or 360 Hz</li>
-            <li>Real-time 8-bit and 10-bit in-window screen preview</li>
-            <li>Selectable 5 / 15 / 30 fps preview or Space for 0% CPU</li>
-            <li>Display Topology fallback on compositors without capture</li>
-          </ul>
-        </article>
-
-        <article class="feature-cell">
-          <div class="cell-head">
-            <span class="cell-tag tag-tertiary">Audio</span>
-            <h3>PipeWire &amp; Per-App Routing</h3>
-          </div>
-          <ul>
-            <li>Off, Desktop, Mic, and Desktop + Mic mixing modes</li>
-            <li>Auto-tracks your live active speakers or Bluetooth headset</li>
-            <li>Multi-select specific apps via pw-link without muting speakers</li>
-            <li>Graceful live fallback if a pinned headset disconnects</li>
-          </ul>
-        </article>
-
-        <article class="feature-cell">
-          <div class="cell-head">
-            <span class="cell-tag tag-primary">Studio</span>
-            <h3>Webcam Overlay &amp; Replay</h3>
-          </div>
-          <ul>
-            <li>Movable, resizable V4L2 webcam PiP inside the preview</li>
-            <li>Rounded 16:9 or circular cutout composited via ffmpeg</li>
-            <li>Rolling in-memory replay buffer saved on F10 (SIGUSR1)</li>
-            <li>One-click v4l2loopback virtual camera streaming</li>
-          </ul>
-        </article>
-
-        <article class="feature-cell">
-          <div class="cell-head">
-            <span class="cell-tag tag-secondary">Desktops</span>
-            <h3>Adaptive Across Every DE</h3>
-          </div>
-          <ul>
-            <li>Native SSD titlebars on KDE Plasma, Hyprland, Sway, X11</li>
-            <li>Automatic CSD controls and 8-way resize on GNOME and COSMIC</li>
-            <li>Native XDG portal folder picker and free disk readout</li>
-            <li>Countdown delay, custom auto-stop timer, and clip library</li>
-          </ul>
-        </article>
-
-        <article class="feature-cell">
-          <div class="cell-head">
-            <span class="cell-tag tag-tertiary">Personalize</span>
-            <h3>Make It Yours</h3>
-          </div>
-          <ul>
-            <li>OLED Black, Dark, and Light themes with UI scaling (90% to 125%)</li>
-            <li>Draggable continuous hue bar calibrated to WCAG AA contrast</li>
-            <li>Built-in presets plus custom saved TOML profiles</li>
-            <li>Exact CLI command preview and completions for 5 shells</li>
+        <article class="flagship-block">
+          <span class="spec-index">02 / Live viewfinder</span>
+          <h3>Native max-Hz and live preview</h3>
+          <p class="flagship-summary">
+            Probes your active display's real refresh rate (144, 165, 240, or 360 Hz) instead of
+            capping recordings at 60 fps.
+          </p>
+          <ul class="spec-bullets">
+            <li>Real-time 8-bit and 10-bit in-window screen preview at 5, 15, or 30 fps</li>
+            <li>Press <code>Space</code> to pause the viewfinder for 0% preview overhead</li>
+            <li>Automatic Display Topology fallback on compositors without capture protocols</li>
           </ul>
         </article>
       </div>
+
+      <dl class="spec-rows">
+        <div class="spec-row">
+          <dt>
+            <span class="spec-index">03 / Audio</span>
+            <strong>PipeWire and per-app audio</strong>
+          </dt>
+          <dd>
+            Switch between Off, Desktop, Mic, and Desktop + Mic mixing. Auto mode tracks whichever
+            speakers or Bluetooth headset are currently active, falls back cleanly if a headset
+            disconnects, and lets you capture specific apps via <code>pw-link</code> without muting playback.
+          </dd>
+        </div>
+
+        <div class="spec-row">
+          <dt>
+            <span class="spec-index">04 / Studio</span>
+            <strong>Webcam overlay and instant replay</strong>
+          </dt>
+          <dd>
+            Place a movable, resizable V4L2 webcam picture-in-picture directly inside the preview
+            window with rounded 16:9 or circular framing composited through <code>ffmpeg</code>.
+            Keep a rolling in-memory replay buffer saved with <code>F10</code> (<code>SIGUSR1</code>),
+            or stream straight to a <code>v4l2loopback</code> virtual camera.
+          </dd>
+        </div>
+
+        <div class="spec-row">
+          <dt>
+            <span class="spec-index">05 / Desktops</span>
+            <strong>Native across desktop environments</strong>
+          </dt>
+          <dd>
+            Uses native server-side titlebars on KDE Plasma, Hyprland, Sway, and X11, and switches
+            to client-side controls with 8-way edge resizing on GNOME and COSMIC. Includes an XDG
+            portal folder picker, live free-disk readout, countdown delay, custom auto-stop timer,
+            and a recent clip library.
+          </dd>
+        </div>
+
+        <div class="spec-row">
+          <dt>
+            <span class="spec-index">06 / Workspace</span>
+            <strong>Themes, presets, and CLI output</strong>
+          </dt>
+          <dd>
+            OLED Black, Dark, and Light themes with 90% to 125% UI scaling and a draggable 36-hue
+            accent bar calibrated to WCAG AA contrast. Save custom TOML profiles alongside built-in
+            presets, inspect or copy the exact generated <code>wl-screenrec</code> CLI command, and
+            generate completions for five shells.
+          </dd>
+        </div>
+      </dl>
     </section>
 
-    <!-- SECTION 6: BENCHMARKS -->
-    <section class="section-block reveal" id="benchmarks" aria-labelledby="bench-heading">
-      <div class="section-top-bar">
-        <h2 id="bench-heading">Benchmarks</h2>
-        <p class="section-note">4Kp60 on Intel i9-11900H iGPU recording vkcube</p>
-      </div>
-
-      <div class="hairline-card bench-split" id="bench-meters">
-        <div class="bench-summary">
-          <h3>Keep raw 4K frames off your CPU.</h3>
-          <p>
-            Traditional screen recorders read pixels back across the PCIe bus into system RAM and
-            encode on CPU threads. <code>wl-screenrec</code> runs the entire capture, format
-            conversion, and encode pipeline inside GPU memory.
-          </p>
-          <p class="bench-footnote">
-            Both <code>wf-recorder</code> runs in the upstream test showed visible stutter in
-            <code>vkcube</code>; <code>wl-screenrec</code> recorded smoothly at ~2.5% CPU.
+    <!-- SECTION 6: BENCHMARKS (PROPORTIONAL ENGINEERING TABLE, CRIMSON PALETTE) -->
+    <section class="section-block bench-section reveal" id="benchmarks" aria-labelledby="bench-heading">
+      <div class="bench-header">
+        <div>
+          <h2 id="bench-heading">Benchmarks</h2>
+          <p class="bench-lead-copy">
+            Conventional recorders copy raw 4K frames over PCIe into system RAM.
+            <code>wl-screenrec</code> keeps capture, conversion, and VAAPI encode inside GPU memory.
           </p>
         </div>
+        <p class="bench-rig">4Kp60 &middot; <code>vkcube</code> &middot; Intel i9-11900H iGPU</p>
+      </div>
 
-        <div class="bench-bars">
-          <div class="bar-item is-best">
-            <div class="bar-top">
-              <code>wl-screenrec</code>
-              <strong>~2.5% CPU &middot; No stutter</strong>
-            </div>
-            <div class="bar-track">
-              <div class="bar-fill fill-best" style="--fill: 4%"></div>
-            </div>
-            <span class="bar-meta">GPU 3D delta +91% &middot; GPU Video delta +30%</span>
+      <div class="bench-grid" id="bench-meters" role="table" aria-label="4Kp60 recording CPU and GPU benchmark comparison">
+        <div class="bench-row bench-row-head" role="row">
+          <span role="columnheader">Recorder</span>
+          <span role="columnheader">CPU load (lower is better)</span>
+          <span role="columnheader">GPU 3D / Video delta</span>
+          <span role="columnheader">vkcube playback</span>
+        </div>
+
+        <div class="bench-row is-winner" role="row">
+          <div class="bench-cell-name" role="cell">
+            <code>wl-screenrec</code>
+            <span class="bench-sub-note">DMA-BUF + VAAPI</span>
           </div>
-
-          <div class="bar-item">
-            <div class="bar-top">
-              <code>wf-recorder -c h264_vaapi</code>
-              <strong>~75% CPU &middot; Stutter</strong>
+          <div class="bench-cell-cpu" role="cell">
+            <div class="cpu-value-line">
+              <strong class="cpu-figure">~2.5%</strong>
+              <span class="cpu-ratio">30x lower than VAAPI fallback</span>
             </div>
-            <div class="bar-track">
-              <div class="bar-fill fill-warn" style="--fill: 30%"></div>
+            <div class="meter-track" aria-hidden="true">
+              <div class="meter-bar is-winner-bar" style="--fill: 1.5%"></div>
             </div>
-            <span class="bar-meta">GPU 3D delta +88% &middot; GPU Video delta +23%</span>
           </div>
+          <div class="bench-cell-gpu" role="cell">
+            <span class="cell-mobile-label">GPU 3D / Video</span>
+            <code>+91% / +30%</code>
+          </div>
+          <div class="bench-cell-status" role="cell">
+            <span class="cell-mobile-label">Playback</span>
+            <strong class="status-smooth">No stutter</strong>
+          </div>
+        </div>
 
-          <div class="bar-item">
-            <div class="bar-top">
-              <code>wf-recorder (software)</code>
-              <strong>~500% CPU &middot; Stutter</strong>
+        <div class="bench-row" role="row">
+          <div class="bench-cell-name" role="cell">
+            <code>wf-recorder -c h264_vaapi</code>
+            <span class="bench-sub-note">CPU copy + VAAPI</span>
+          </div>
+          <div class="bench-cell-cpu" role="cell">
+            <div class="cpu-value-line">
+              <strong class="cpu-figure">~75%</strong>
             </div>
-            <div class="bar-track">
-              <div class="bar-fill fill-heavy" style="--fill: 100%"></div>
+            <div class="meter-track" aria-hidden="true">
+              <div class="meter-bar" style="--fill: 15%"></div>
             </div>
-            <span class="bar-meta">GPU 3D delta +44% &middot; GPU Video delta 0%</span>
+          </div>
+          <div class="bench-cell-gpu" role="cell">
+            <span class="cell-mobile-label">GPU 3D / Video</span>
+            <code>+88% / +23%</code>
+          </div>
+          <div class="bench-cell-status" role="cell">
+            <span class="cell-mobile-label">Playback</span>
+            <span class="status-stutter">Stutter</span>
+          </div>
+        </div>
+
+        <div class="bench-row" role="row">
+          <div class="bench-cell-name" role="cell">
+            <code>wf-recorder (software)</code>
+            <span class="bench-sub-note">CPU copy + x264</span>
+          </div>
+          <div class="bench-cell-cpu" role="cell">
+            <div class="cpu-value-line">
+              <strong class="cpu-figure">~500%</strong>
+            </div>
+            <div class="meter-track" aria-hidden="true">
+              <div class="meter-bar" style="--fill: 100%"></div>
+            </div>
+          </div>
+          <div class="bench-cell-gpu" role="cell">
+            <span class="cell-mobile-label">GPU 3D / Video</span>
+            <code>+44% / 0%</code>
+          </div>
+          <div class="bench-cell-status" role="cell">
+            <span class="cell-mobile-label">Playback</span>
+            <span class="status-stutter">Stutter</span>
           </div>
         </div>
       </div>
+
+      <p class="bench-source-note">
+        Upstream benchmark measurements recording <code>vkcube</code> at 4Kp60; bars are scaled proportionally to 500% CPU (multi-core total).
+      </p>
     </section>
 
     <!-- SECTION 7: LIVE GITHUB CONTRIBUTORS WITH REAL PFPS -->
-    <section class="section-block reveal" id="contributors" aria-labelledby="contrib-heading">
-      <div class="section-top-bar">
-        <div>
+    <section class="section-block contrib-section reveal" id="contributors" aria-labelledby="contrib-heading">
+      <div class="contrib-layout">
+        <aside class="contrib-aside">
           <h2 id="contrib-heading">Contributors</h2>
-          <p class="section-note" id="contrib-sync-status">Loading contributors from GitHub...</p>
-        </div>
-        <a
-          class="btn-m3-tonal"
-          href="https://github.com/rry0ku/wl-screenrec/graphs/contributors"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          View on GitHub
-        </a>
-      </div>
+          <p class="contrib-intro">
+            Built in the open across two repositories: the zero-copy Wayland recorder core and its native Rust GPUI studio.
+          </p>
 
-      <div class="hairline-card contrib-split">
-        <div class="contrib-lead">
-          <div class="maintainer-row">
-            <img
-              class="maintainer-pfp"
-              id="pfp-upstream"
-              src="https://github.com/rosalyntg.png?size=128"
-              alt="rosalyntg GitHub profile picture"
-              width="52"
-              height="52"
-              loading="lazy"
-            />
-            <div>
-              <div class="maint-title-line">
-                <h3>rosalyntg (russelltg)</h3>
-                <span class="mini-pill pill-secondary">Core Engine</span>
-              </div>
-              <p>
-                Original creator and maintainer of <code>wl-screenrec</code>, the zero-copy
-                Wayland DMA-BUF + VAAPI recorder backend.
-              </p>
-              <a href="https://github.com/rosalyntg/wl-screenrec" target="_blank" rel="noopener noreferrer">
-                github.com/rosalyntg/wl-screenrec
-              </a>
+          <dl class="contrib-tallies" id="contrib-tallies" hidden>
+            <div class="tally-item">
+              <dt>Contributors</dt>
+              <dd id="tally-people">--</dd>
             </div>
-          </div>
-
-          <div class="maintainer-row">
-            <img
-              class="maintainer-pfp"
-              id="pfp-gui"
-              src="https://github.com/rry0ku.png?size=128"
-              alt="rry0ku GitHub profile picture"
-              width="52"
-              height="52"
-              loading="lazy"
-            />
-            <div>
-              <div class="maint-title-line">
-                <h3>rry0ku</h3>
-                <span class="mini-pill pill-primary">GPUI Studio &amp; Packaging</span>
-              </div>
-              <p>
-                Author of the native Rust GPUI studio frontend (<code>wl-screenrec-gui</code>),
-                dual-protocol viewfinder, PipeWire audio routing, and multi-distro CI/CD.
-              </p>
-              <a href="https://github.com/rry0ku/wl-screenrec" target="_blank" rel="noopener noreferrer">
-                github.com/rry0ku/wl-screenrec
-              </a>
+            <div class="tally-item">
+              <dt>Total commits</dt>
+              <dd id="tally-commits">--</dd>
             </div>
+          </dl>
+
+          <nav class="contrib-links" aria-label="Repository links">
+            <a href="https://github.com/rry0ku/wl-screenrec/graphs/contributors" target="_blank" rel="noopener noreferrer">
+              All contributors on GitHub
+            </a>
+            <a href="https://github.com/rry0ku/wl-screenrec/issues" target="_blank" rel="noopener noreferrer">
+              Report an issue
+            </a>
+            <a href="https://github.com/rry0ku/wl-screenrec/pulls" target="_blank" rel="noopener noreferrer">
+              Open a pull request
+            </a>
+          </nav>
+        </aside>
+
+        <div class="contrib-main">
+          <div class="maintainers-list">
+            <article class="maintainer-entry">
+              <img
+                class="maintainer-portrait"
+                id="pfp-upstream"
+                src="https://github.com/rosalyntg.png?size=160"
+                alt="rosalyntg GitHub profile picture"
+                width="72"
+                height="72"
+                loading="lazy"
+              />
+              <div class="maintainer-body">
+                <span class="maintainer-role role-core">Core engine</span>
+                <div class="maintainer-name-row">
+                  <h3>rosalyntg</h3>
+                  <span class="maint-aka">formerly russelltg</span>
+                </div>
+                <p class="maintainer-bio">
+                  Original creator and maintainer of <code>wl-screenrec</code>, the zero-copy
+                  Wayland DMA-BUF and VAAPI screen capture backend.
+                </p>
+                <a
+                  class="maintainer-repo-link"
+                  href="https://github.com/rosalyntg/wl-screenrec"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  github.com/rosalyntg/wl-screenrec
+                </a>
+              </div>
+              <div class="maintainer-stat" id="commits-upstream-wrap" hidden>
+                <span class="stat-num" id="commits-upstream"></span>
+                <span class="stat-unit" id="commits-upstream-unit">commits</span>
+              </div>
+            </article>
+
+            <article class="maintainer-entry">
+              <img
+                class="maintainer-portrait"
+                id="pfp-gui"
+                src="https://github.com/rry0ku.png?size=160"
+                alt="rry0ku GitHub profile picture"
+                width="72"
+                height="72"
+                loading="lazy"
+              />
+              <div class="maintainer-body">
+                <span class="maintainer-role role-studio">GPUI studio &amp; packaging</span>
+                <div class="maintainer-name-row">
+                  <h3>rry0ku</h3>
+                  <span class="maint-aka">GUI &amp; Linux releases</span>
+                </div>
+                <p class="maintainer-bio">
+                  Author of the native Rust GPUI frontend (<code>wl-screenrec-gui</code>),
+                  dual-protocol viewfinder, PipeWire audio routing, and multi-distro CI/CD.
+                </p>
+                <a
+                  class="maintainer-repo-link"
+                  href="https://github.com/rry0ku/wl-screenrec"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  github.com/rry0ku/wl-screenrec
+                </a>
+              </div>
+              <div class="maintainer-stat" id="commits-gui-wrap" hidden>
+                <span class="stat-num" id="commits-gui"></span>
+                <span class="stat-unit" id="commits-gui-unit">commits</span>
+              </div>
+            </article>
           </div>
 
-          <div class="project-links-row">
-            <a class="btn-m3-tonal" href="https://github.com/rry0ku/wl-screenrec/issues" target="_blank" rel="noopener noreferrer">
-              Report an Issue
-            </a>
-            <a class="btn-m3-tonal" href="https://github.com/rry0ku/wl-screenrec/pulls" target="_blank" rel="noopener noreferrer">
-              Pull Requests
-            </a>
-          </div>
-        </div>
-
-        <div class="contrib-table-wrap">
-          <div class="contrib-table-head">
-            <h3>All Contributors</h3>
-            <span id="contrib-count-label">Syncing...</span>
-          </div>
-          <div id="contrib-list-container" aria-live="polite">
-            <div class="state-message">Fetching contributor profiles from GitHub API...</div>
+          <div class="community-section">
+            <div class="community-bar">
+              <h3>Code contributors</h3>
+              <span class="community-meta" id="contrib-count-label">Syncing...</span>
+            </div>
+            <div id="contrib-list-container" aria-live="polite">
+              <p class="contrib-state-msg">Loading contributor profiles from GitHub...</p>
+            </div>
           </div>
         </div>
       </div>
@@ -497,7 +599,7 @@
           <a href="#features">Features</a>
           <a href="https://github.com/rry0ku/wl-screenrec" target="_blank" rel="noopener noreferrer">GitHub</a>
           <a href="https://github.com/rry0ku/wl-screenrec/releases" target="_blank" rel="noopener noreferrer">Releases</a>
-          <a href="https://github.com/rosalyntg/wl-screenrec" target="_blank" rel="noopener noreferrer">Upstream Core</a>
+          <a href="https://github.com/rosalyntg/wl-screenrec" target="_blank" rel="noopener noreferrer">Upstream core</a>
           <a href="https://github.com/rry0ku/wl-screenrec/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Apache-2.0</a>
         </nav>
       </div>

@@ -1,0 +1,147 @@
+name: Sync Website GitHub Data
+
+on:
+  release:
+    types: [published, edited]
+  workflow_run:
+    workflows: ["Release Multi-Distro Packages"]
+    types: [completed]
+  push:
+    branches: [main]
+    paths-ignore:
+      - "website/data/github-sync.js"
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-website-data
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    name: Update website/data/github-sync.js
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch latest release & contributors via authenticated GitHub API
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORK_REPO: ${{ github.repository }}
+          UPSTREAM_REPO: rosalyntg/wl-screenrec
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+
+          token = os.environ["GH_TOKEN"]
+          fork_repo = os.environ["FORK_REPO"]
+          upstream_repo = os.environ["UPSTREAM_REPO"]
+
+          def gh_get(url):
+              req = urllib.request.Request(
+                  url,
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": f"Bearer {token}",
+                      "User-Agent": "wl-screenrec-website-sync",
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          def format_size(n):
+              if not isinstance(n, (int, float)) or n <= 0:
+                  return ""
+              mb = n / (1024 * 1024)
+              return f"{mb:.1f} MB" if mb >= 1 else f"{round(n / 1024)} KB"
+
+          # 1. Latest release
+          release_obj = None
+          for ep in [
+              f"https://api.github.com/repos/{fork_repo}/releases/latest",
+              f"https://api.github.com/repos/{fork_repo}/releases?per_page=1",
+          ]:
+              try:
+                  res = gh_get(ep)
+                  release_obj = res[0] if isinstance(res, list) and res else (res if isinstance(res, dict) else None)
+                  if release_obj:
+                      break
+              except urllib.error.HTTPError:
+                  continue
+
+          release_out = None
+          if release_obj:
+              assets = []
+              for a in release_obj.get("assets", []):
+                  entry = {
+                      "name": a["name"],
+                      "browser_download_url": a["browser_download_url"],
+                  }
+                  if a.get("size"):
+                      entry["size"] = a["size"]
+                      entry["size_label"] = format_size(a["size"])
+                  assets.append(entry)
+              release_out = {
+                  "tag_name": release_obj.get("tag_name") or release_obj.get("name") or "",
+                  "published_at": release_obj.get("published_at") or "",
+                  "html_url": release_obj.get("html_url") or f"https://github.com/{fork_repo}/releases",
+                  "assets": assets,
+              }
+
+          # 2. Merged contributors (fork + upstream)
+          merged = {}
+          for repo in (fork_repo, upstream_repo):
+              try:
+                  items = gh_get(f"https://api.github.com/repos/{repo}/contributors?per_page=100")
+              except Exception:
+                  continue
+              if not isinstance(items, list):
+                  continue
+              for item in items:
+                  login = item.get("login")
+                  if not login or item.get("type") == "Bot":
+                      continue
+                  key = login.lower()
+                  count = int(item.get("contributions") or 0)
+                  existing = merged.get(key)
+                  if not existing or count > existing["contributions"]:
+                      merged[key] = {
+                          "login": login,
+                          "contributions": count,
+                          "avatar_url": item.get("avatar_url") or f"https://github.com/{login}.png?size=96",
+                          "html_url": item.get("html_url") or f"https://github.com/{login}",
+                      }
+
+          contributors_out = sorted(merged.values(), key=lambda x: (-x["contributions"], x["login"].lower()))
+
+          payload = {
+              "release": release_out,
+              "contributors": contributors_out,
+          }
+
+          header = (
+              "// Auto-synced from GitHub by .github/workflows/sync-website-data.yml.\n"
+              "// Served statically so visitors never hit GitHub's 60 req/hr unauthenticated API limit.\n"
+          )
+          content = header + "window.WL_SCREENREC_DATA = " + json.dumps(payload, indent=2) + ";\n"
+
+          with open("website/data/github-sync.js", "w", encoding="utf-8") as f:
+              f.write(content)
+          print(f"Wrote release={release_out['tag_name'] if release_out else None}, contributors={len(contributors_out)}")
+          PY
+
+      - name: Commit updated snapshot if changed
+        run: |
+          if git diff --quiet -- website/data/github-sync.js; then
+            echo "No changes to website/data/github-sync.js"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add website/data/github-sync.js
+          git commit -m "chore(website): sync latest GitHub release assets and contributors"
+          git push
