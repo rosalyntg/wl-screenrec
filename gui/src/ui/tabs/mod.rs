@@ -1,3 +1,4 @@
+pub mod appearance;
 pub mod audio;
 pub mod capture;
 pub mod logs;

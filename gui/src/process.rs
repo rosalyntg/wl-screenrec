@@ -15,8 +15,9 @@ use nix::{
 };
 
 use crate::{
-    config::{CompletionShell, RecorderConfig},
-    probe::resolve_wl_screenrec_binary,
+    camera::{CameraCaptureHandle, CameraOverlaySettings, composite_camera_overlay},
+    config::{AudioCaptureMode, CompletionShell, RecorderConfig},
+    probe::{ActiveAudioApp, resolve_wl_screenrec_binary},
 };
 
 const MAX_LOG_LINES: usize = 500;
@@ -27,6 +28,7 @@ pub enum RecordingState {
     BufferingHistory,
     Recording,
     Stopping,
+    Compositing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,12 +74,253 @@ pub enum PollEvent {
     ExitedErr { code: i32, summary: String },
 }
 
+enum CompositeResult {
+    Ok { file: String, size_bytes: Option<u64> },
+    Fallback { file: String, size_bytes: Option<u64>, reason: String },
+}
+
+struct ActiveCameraComposite {
+    cam_handle: CameraCaptureHandle,
+    settings: CameraOverlaySettings,
+    screen_tmp: PathBuf,
+    final_path: PathBuf,
+}
+
+struct ActiveAudioMix {
+    module_ids: Vec<String>,
+    /// Fallback PulseAudio sink-input moves `(sink_input_id, original_sink)` to restore on stop.
+    moved_inputs: Vec<(String, String)>,
+}
+
+impl ActiveAudioMix {
+    fn setup(
+        desktop_src: &str,
+        mic_src: &str,
+        include_mic: bool,
+        selected_apps: Option<&[ActiveAudioApp]>,
+    ) -> Result<(Self, String, String)> {
+        let sink_name = "wl_screenrec_mix";
+        let sink_id = pactl_load_module(&[
+            "module-null-sink",
+            &format!("sink_name={sink_name}"),
+            "sink_properties=device.description=wl-screenrec-mix",
+        ])?;
+        let mut ids = vec![sink_id];
+        let mut moved_inputs = Vec::new();
+        let mut summary = String::new();
+
+        if let Some(apps) = selected_apps
+            && !apps.is_empty()
+        {
+            // Strategy 1: Native PipeWire pw-link (leaves user's speakers completely untouched!)
+            let linked = link_pipewire_apps_to_sink(apps, sink_name);
+            if linked > 0 {
+                summary = format!(
+                    "Routed {linked} PipeWire app port(s) from {} selected app(s)",
+                    apps.len()
+                );
+            } else {
+                // Strategy 2: PulseAudio fallback - move selected sink-inputs into mix sink & loopback to default speakers
+                if let Ok(lb_out) = pactl_load_module(&[
+                    "module-loopback",
+                    &format!("source={sink_name}.monitor"),
+                    "latency_msec=20",
+                ]) {
+                    ids.push(lb_out);
+                }
+                for app in apps {
+                    for id in &app.sink_input_ids {
+                        if Command::new("pactl")
+                            .args(["move-sink-input", id, sink_name])
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status()
+                            .is_ok_and(|s| s.success())
+                            && !app.original_sink.is_empty()
+                        {
+                            moved_inputs.push((id.clone(), app.original_sink.clone()));
+                        }
+                    }
+                }
+                summary = format!(
+                    "Routed {} PulseAudio stream(s) from {} selected app(s)",
+                    moved_inputs.len(),
+                    apps.len()
+                );
+            }
+        } else if !desktop_src.trim().is_empty()
+            && let Ok(id) = pactl_load_module(&[
+                "module-loopback",
+                &format!("source={}", desktop_src.trim()),
+                &format!("sink={sink_name}"),
+                "latency_msec=20",
+            ])
+        {
+            ids.push(id);
+            summary = "Mixing all desktop audio".into();
+        }
+
+        if include_mic {
+            let mic_arg = if mic_src.trim().is_empty() || mic_src.trim() == "default" {
+                None
+            } else {
+                Some(format!("source={}", mic_src.trim()))
+            };
+            let mut lb_args: Vec<&str> = vec!["module-loopback"];
+            if let Some(ref s) = mic_arg {
+                lb_args.push(s.as_str());
+            }
+            let sink_arg = format!("sink={sink_name}");
+            lb_args.push(&sink_arg);
+            lb_args.push("latency_msec=20");
+            if let Ok(id) = pactl_load_module(&lb_args) {
+                ids.push(id);
+                if summary.is_empty() {
+                    summary = "Mixing microphone".into();
+                } else {
+                    summary.push_str(" + microphone");
+                }
+            }
+        }
+
+        // Allow PipeWire/Pulse a brief moment to register wl_screenrec_mix.monitor before wl-screenrec opens it
+        thread::sleep(std::time::Duration::from_millis(120));
+
+        Ok((
+            Self {
+                module_ids: ids,
+                moved_inputs,
+            },
+            format!("{sink_name}.monitor"),
+            summary,
+        ))
+    }
+
+    fn teardown(&mut self) {
+        for (input_id, orig_sink) in self.moved_inputs.drain(..) {
+            let _ = Command::new("pactl")
+                .args(["move-sink-input", &input_id, &orig_sink])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        for id in self.module_ids.drain(..).rev() {
+            let _ = Command::new("pactl")
+                .args(["unload-module", &id])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+/// Links PipeWire output ports of selected active apps to `sink_name:playback_FL/FR`
+/// while leaving their existing speaker connections intact.
+fn link_pipewire_apps_to_sink(apps: &[ActiveAudioApp], sink_name: &str) -> usize {
+    let Ok(out) = Command::new("pw-link").arg("-o").output() else {
+        return 0;
+    };
+    if !out.status.success() {
+        return 0;
+    }
+    let ports_text = String::from_utf8_lossy(&out.stdout);
+    let mut linked = 0usize;
+
+    for raw_port in ports_text.lines() {
+        let port = raw_port.trim();
+        let Some((node, port_name)) = port.split_once(':') else {
+            continue;
+        };
+        if !port_name.starts_with("output_") {
+            continue;
+        }
+        let node_lower = node.to_ascii_lowercase();
+        let matched = apps.iter().any(|app| {
+            let matches_node = !app.node_name.is_empty()
+                && node_lower == app.node_name.to_ascii_lowercase();
+            let matches_app = node_lower == app.app_name.to_ascii_lowercase()
+                || node_lower.contains(&app.app_name.to_ascii_lowercase());
+            let matches_bin = !app.binary.is_empty()
+                && (node_lower == app.binary.to_ascii_lowercase()
+                    || node_lower.contains(&app.binary.to_ascii_lowercase()));
+            matches_node || matches_app || matches_bin
+        });
+        if !matched {
+            continue;
+        }
+
+        let target_port = if port_name.ends_with("FR") || port_name.ends_with("_1") {
+            format!("{sink_name}:playback_FR")
+        } else {
+            format!("{sink_name}:playback_FL")
+        };
+
+        if Command::new("pw-link")
+            .args([port, &target_port])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            linked += 1;
+        }
+    }
+    linked
+}
+
+impl Drop for ActiveAudioMix {
+    fn drop(&mut self) {
+        self.teardown();
+    }
+}
+
+fn pactl_load_module(args: &[&str]) -> Result<String> {
+    let mut cmd = Command::new("pactl");
+    cmd.arg("load-module").args(args);
+    let out = cmd.output().context("Failed to execute pactl load-module")?;
+    if !out.status.success() {
+        bail!(
+            "pactl load-module failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if id.is_empty() {
+        bail!("pactl load-module returned empty module ID");
+    }
+    Ok(id)
+}
+
+pub fn send_desktop_notification(title: &str, body: &str) {
+    let icon_arg = crate::installed_logo_path()
+        .filter(|p| p.exists())
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "wl-screenrec-gui".into());
+    let _ = Command::new("notify-send")
+        .args(["-a", "WL ScreenRec", "-i", &icon_arg, title, body])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+pub fn open_with_xdg(path: &str) {
+    let _ = Command::new("xdg-open")
+        .arg(path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
 pub struct ProcessController {
     state: RecordingState,
     child: Option<Child>,
     started_at: Option<Instant>,
     active_output_file: Option<PathBuf>,
+    final_output_file: Option<PathBuf>,
     active_is_vcam: bool,
+    active_cam: Option<ActiveCameraComposite>,
+    active_audio_mix: Option<ActiveAudioMix>,
+    composite_done: Arc<Mutex<Option<CompositeResult>>>,
     telemetry: Arc<Mutex<SharedTelemetry>>,
 }
 
@@ -88,7 +331,11 @@ impl Default for ProcessController {
             child: None,
             started_at: None,
             active_output_file: None,
+            final_output_file: None,
             active_is_vcam: false,
+            active_cam: None,
+            active_audio_mix: None,
+            composite_done: Arc::new(Mutex::new(None)),
             telemetry: Arc::new(Mutex::new(SharedTelemetry::default())),
         }
     }
@@ -123,7 +370,9 @@ impl ProcessController {
     }
 
     pub fn active_output_file(&self) -> Option<&PathBuf> {
-        self.active_output_file.as_ref()
+        self.final_output_file
+            .as_ref()
+            .or(self.active_output_file.as_ref())
     }
 
     pub fn logs_snapshot(&self) -> Vec<LogEntry> {
@@ -146,17 +395,162 @@ impl ProcessController {
     }
 
     pub fn start(&mut self, cfg: &RecorderConfig) -> Result<()> {
+        self.start_with_options(cfg, None, &[])
+    }
+
+    pub fn start_with_options(
+        &mut self,
+        cfg: &RecorderConfig,
+        camera: Option<(CameraCaptureHandle, CameraOverlaySettings)>,
+        active_apps: &[ActiveAudioApp],
+    ) -> Result<()> {
         if self.is_running() {
             bail!("Recording is already in progress");
         }
 
         let bin = resolve_wl_screenrec_binary(&cfg.binary_path)
-            .context("Could not find wl-screenrec binary. Build it or set the binary path in Logs & Tools.")?;
+            .context("Could not find wl-screenrec binary. Build it or set the binary path in Console.")?;
 
-        let args = cfg.build_cli_args(true);
         let target_file = cfg.resolved_filename();
-
         let mut cmd = Command::new(&bin);
+        // If target filename is relative and current directory is not writable (e.g. launched from app menu),
+        // write into ~/Videos or ~ instead of failing with Permission denied.
+        let target_path = PathBuf::from(&target_file);
+        let resolved_output_path = if target_path.is_relative() {
+            let cwd_writable = std::env::current_dir()
+                .ok()
+                .and_then(|d| {
+                    let probe = d.join(".wl-screenrec-write-test");
+                    if std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&probe)
+                        .is_ok()
+                    {
+                        let _ = std::fs::remove_file(&probe);
+                        Some(d)
+                    } else {
+                        None
+                    }
+                });
+            if let Some(dir) = cwd_writable {
+                dir.join(&target_path)
+            } else if let Some(fallback) = dirs::video_dir().or_else(dirs::home_dir) {
+                let _ = std::fs::create_dir_all(&fallback);
+                cmd.current_dir(&fallback);
+                fallback.join(&target_path)
+            } else {
+                target_path
+            }
+        } else {
+            target_path
+        };
+
+        if !resolved_output_path.starts_with("/dev/")
+            && let Some(parent) = resolved_output_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let _ = std::fs::create_dir_all(parent);
+        }
+
+        let is_vcam = cfg.ffmpeg_muxer.trim().eq_ignore_ascii_case("v4l2");
+        let mut active_cam: Option<ActiveCameraComposite> = None;
+        let cli_filename = if let Some((cam_handle, cam_settings)) = camera
+            && cam_settings.enabled
+            && cam_handle.is_active()
+            && !is_vcam
+            && !resolved_output_path.starts_with("/dev/")
+        {
+            let ext = resolved_output_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("mp4");
+            let parent = resolved_output_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S_%3f");
+            let screen_tmp = parent.join(format!(".wl_screenrec_raw_{stamp}.{ext}"));
+            let cam_tmp = parent.join(format!(".wl_screenrec_cam_{stamp}.mkv"));
+            if cam_handle.start_recording_tee(cam_tmp).is_ok() {
+                let s_str = screen_tmp.to_string_lossy().to_string();
+                active_cam = Some(ActiveCameraComposite {
+                    cam_handle,
+                    settings: cam_settings,
+                    screen_tmp,
+                    final_path: resolved_output_path.clone(),
+                });
+                s_str
+            } else {
+                target_file.clone()
+            }
+        } else {
+            target_file.clone()
+        };
+
+        // Spin up temporary PipeWire/Pulse mix sink when Desktop + Mic OR per-app audio filter is active
+        let mut effective_cfg = cfg.clone();
+        let mut active_audio_mix: Option<ActiveAudioMix> = None;
+        let use_app_filter = effective_cfg.audio
+            && effective_cfg.app_audio_filter
+            && !effective_cfg.selected_audio_apps.is_empty()
+            && matches!(
+                effective_cfg.audio_mode,
+                AudioCaptureMode::Desktop | AudioCaptureMode::DesktopAndMic
+            );
+        let needs_mix = effective_cfg.audio
+            && !is_vcam
+            && (effective_cfg.audio_mode == AudioCaptureMode::DesktopAndMic || use_app_filter);
+
+        if needs_mix {
+            let matched_apps: Vec<ActiveAudioApp> = if use_app_filter {
+                active_apps
+                    .iter()
+                    .filter(|a| {
+                        effective_cfg
+                            .selected_audio_apps
+                            .iter()
+                            .any(|sel| sel.eq_ignore_ascii_case(&a.app_name))
+                    })
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let include_mic = effective_cfg.audio_mode == AudioCaptureMode::DesktopAndMic;
+            let apps_opt = if use_app_filter && !matched_apps.is_empty() {
+                Some(matched_apps.as_slice())
+            } else {
+                None
+            };
+            match ActiveAudioMix::setup(
+                &effective_cfg.desktop_audio_device,
+                &effective_cfg.mic_audio_device,
+                include_mic,
+                apps_opt,
+            ) {
+                Ok((mix, monitor_dev, summary)) => {
+                    effective_cfg.audio_device = monitor_dev;
+                    active_audio_mix = Some(mix);
+                    self.push_system_log(LogLevel::System, format!("Audio mix ready: {summary}"));
+                }
+                Err(err) => {
+                    self.push_system_log(
+                        LogLevel::Warn,
+                        format!("Audio mix unavailable ({err:#}); falling back to default audio"),
+                    );
+                    if !effective_cfg.desktop_audio_device.trim().is_empty() {
+                        effective_cfg.audio_device = effective_cfg.desktop_audio_device.clone();
+                    } else {
+                        effective_cfg.audio_device = "default".into();
+                    }
+                }
+            }
+        }
+
+        let args = effective_cfg.build_cli_args_with_filename(cli_filename);
+
         cmd.args(&args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -218,7 +612,9 @@ impl ProcessController {
                         if trimmed.contains("SIGUSR1 received, flushing history") {
                             t.flushed_history = true;
                         }
-                        if level == LogLevel::Error || t.last_stderr_error.is_none() {
+                        if level == LogLevel::Error {
+                            t.last_stderr_error = Some(trimmed.to_string());
+                        } else if t.last_stderr_error.is_none() && level == LogLevel::Warn {
                             t.last_stderr_error = Some(trimmed.to_string());
                         }
                         push_log(&mut t.logs, level, trimmed.to_string());
@@ -234,8 +630,19 @@ impl ProcessController {
         };
         self.child = Some(child);
         self.started_at = Some(Instant::now());
-        self.active_output_file = Some(PathBuf::from(target_file));
-        self.active_is_vcam = cfg.ffmpeg_muxer.trim().eq_ignore_ascii_case("v4l2");
+        self.active_output_file = Some(
+            active_cam
+                .as_ref()
+                .map(|c| c.screen_tmp.clone())
+                .unwrap_or_else(|| resolved_output_path.clone()),
+        );
+        self.final_output_file = Some(resolved_output_path);
+        self.active_is_vcam = is_vcam;
+        self.active_cam = active_cam;
+        self.active_audio_mix = active_audio_mix;
+        if let Ok(mut done) = self.composite_done.lock() {
+            *done = None;
+        }
 
         Ok(())
     }
@@ -260,15 +667,50 @@ impl ProcessController {
             return Ok(());
         };
         let pid = Pid::from_raw(child.id() as i32);
-        let _ = kill(pid, Signal::SIGINT);
-        self.state = RecordingState::Stopping;
-        self.push_system_log(LogLevel::System, "Sent SIGINT: finalizing container trailer...");
+        if self.state == RecordingState::Stopping {
+            let _ = kill(pid, Signal::SIGTERM);
+            self.push_system_log(LogLevel::Warn, "Sent SIGTERM: forcing wl-screenrec shutdown");
+        } else {
+            let _ = kill(pid, Signal::SIGINT);
+            self.state = RecordingState::Stopping;
+            self.push_system_log(LogLevel::System, "Sent SIGINT: finalizing container trailer...");
+        }
         Ok(())
     }
 
     /// Poll child exit status and telemetry transitions.
     pub fn poll(&mut self) -> PollEvent {
         let mut state_changed = false;
+
+        // Check if background camera overlay compositing finished
+        if self.state == RecordingState::Compositing
+            && let Ok(mut done) = self.composite_done.lock()
+            && let Some(result) = done.take()
+        {
+            self.state = RecordingState::Idle;
+            self.started_at = None;
+            self.active_is_vcam = false;
+            return match result {
+                CompositeResult::Ok { file, size_bytes } => {
+                    self.push_system_log(
+                        LogLevel::System,
+                        format!("Camera overlay composited into {file}"),
+                    );
+                    PollEvent::ExitedOk { file, size_bytes }
+                }
+                CompositeResult::Fallback {
+                    file,
+                    size_bytes,
+                    reason,
+                } => {
+                    self.push_system_log(
+                        LogLevel::Warn,
+                        format!("Camera composite skipped ({reason}); saved screen recording to {file}"),
+                    );
+                    PollEvent::ExitedOk { file, size_bytes }
+                }
+            };
+        }
 
         if self.state == RecordingState::BufferingHistory
             && let Ok(t) = self.telemetry.lock()
@@ -302,6 +744,76 @@ impl ProcessController {
                 push_log(&mut t.logs, level, msg);
             }
             let file_path = self.active_output_file.clone();
+            self.child = None;
+            if let Some(mut mix) = self.active_audio_mix.take() {
+                mix.teardown();
+            }
+
+            // If we recorded a synced camera track and wl-screenrec succeeded, composite in background
+            if let Some(cam_comp) = self.active_cam.take() {
+                let cam_tmp = cam_comp.cam_handle.stop_recording_tee();
+                if status.success() && cam_comp.screen_tmp.exists() {
+                    if let Some(cam_path) = cam_tmp {
+                        self.state = RecordingState::Compositing;
+                        self.active_output_file = Some(cam_comp.final_path.clone());
+                        self.push_system_log(
+                            LogLevel::System,
+                            "Compositing camera overlay into final recording...",
+                        );
+                        let done_arc = self.composite_done.clone();
+                        thread::Builder::new()
+                            .name("wl-cam-composite".into())
+                            .spawn(move || {
+                                let res = match composite_camera_overlay(
+                                    &cam_comp.screen_tmp,
+                                    &cam_path,
+                                    &cam_comp.final_path,
+                                    &cam_comp.settings,
+                                ) {
+                                    Ok(()) => {
+                                        let _ = std::fs::remove_file(&cam_comp.screen_tmp);
+                                        let _ = std::fs::remove_file(&cam_path);
+                                        let size_bytes = std::fs::metadata(&cam_comp.final_path)
+                                            .ok()
+                                            .map(|m| m.len());
+                                        CompositeResult::Ok {
+                                            file: cam_comp.final_path.display().to_string(),
+                                            size_bytes,
+                                        }
+                                    }
+                                    Err(err) => {
+                                        let _ = std::fs::remove_file(&cam_path);
+                                        let _ = std::fs::rename(
+                                            &cam_comp.screen_tmp,
+                                            &cam_comp.final_path,
+                                        );
+                                        let size_bytes = std::fs::metadata(&cam_comp.final_path)
+                                            .ok()
+                                            .map(|m| m.len());
+                                        CompositeResult::Fallback {
+                                            file: cam_comp.final_path.display().to_string(),
+                                            size_bytes,
+                                            reason: format!("{err:#}"),
+                                        }
+                                    }
+                                };
+                                if let Ok(mut slot) = done_arc.lock() {
+                                    *slot = Some(res);
+                                }
+                            })
+                            .ok();
+                        return PollEvent::StateChanged;
+                    } else {
+                        let _ = std::fs::rename(&cam_comp.screen_tmp, &cam_comp.final_path);
+                    }
+                } else {
+                    if let Some(cam_path) = cam_tmp {
+                        let _ = std::fs::remove_file(cam_path);
+                    }
+                    let _ = std::fs::remove_file(&cam_comp.screen_tmp);
+                }
+            }
+
             let size_bytes = file_path
                 .as_ref()
                 .and_then(|p| std::fs::metadata(p).ok().map(|m| m.len()));
@@ -309,7 +821,6 @@ impl ProcessController {
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "output".into());
 
-            self.child = None;
             self.state = RecordingState::Idle;
             self.started_at = None;
             self.active_is_vcam = false;
@@ -358,6 +869,9 @@ impl Drop for ProcessController {
             let _ = kill(pid, Signal::SIGINT);
             let _ = child.wait();
         }
+        if let Some(mut mix) = self.active_audio_mix.take() {
+            mix.teardown();
+        }
     }
 }
 
@@ -370,7 +884,21 @@ fn push_log(logs: &mut VecDeque<LogEntry>, level: LogLevel, text: String) {
 
 fn classify_log_line(line: &str) -> LogLevel {
     let lower = line.to_ascii_lowercase();
-    if lower.contains("[error]") || lower.contains("error:") || lower.contains("bailing") || lower.contains("failed") {
+    // Recoverable fallback notices from wl-screenrec should never masquerade as fatal errors
+    if lower.contains("trying non low_power mode") || lower.contains("falling back") {
+        return LogLevel::Warn;
+    }
+    if lower.contains("panicked at")
+        || lower.contains("[error]")
+        || lower.contains("error:")
+        || lower.contains("bailing")
+        || lower.contains("permission denied")
+        || lower.contains("no such file")
+        || lower.contains("invalid argument")
+        || lower.contains("could not")
+        || lower.contains("unable to")
+        || lower.contains("failed")
+    {
         LogLevel::Error
     } else if lower.contains("[warn]") || lower.contains("warning") {
         LogLevel::Warn
@@ -399,5 +927,20 @@ pub fn format_bytes(bytes: u64) -> String {
         format!("{:.0} KB", b / KB)
     } else {
         format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_treats_low_power_fallback_as_warn_not_error() {
+        let low_power_msg = "failed to open encoder in low_power mode (Invalid argument), trying non low_power mode. If you have an intel iGPU, set enable_guc=2";
+        assert_eq!(classify_log_line(low_power_msg), LogLevel::Warn);
+        assert_eq!(
+            classify_log_line("thread 'main' panicked at src/main.rs:42:5: called Result::unwrap()"),
+            LogLevel::Error
+        );
     }
 }

@@ -15,7 +15,7 @@ pub fn render_logs_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl 
     let t = view.theme();
     let cfg = &view.store.current;
 
-    let mut verb_chips = div().flex().items_center().gap(px(6.0));
+    let mut verb_chips = div().flex().flex_wrap().items_center().gap(px(6.0));
     let levels = [
         (0u8, "Warn (0)"),
         (1u8, "-v Info"),
@@ -58,6 +58,7 @@ pub fn render_logs_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl 
         "Leave empty for auto-discovery",
         div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(8.0))
             .child(
@@ -91,34 +92,40 @@ pub fn render_logs_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl 
     )
     .child(
         div()
-            .p(px(16.0))
+            .p(t.pad(16.0))
             .border_t_1()
             .border_color(t.outline_subtle)
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(px(12.0))
+            .gap(t.gap(12.0))
             .child(
                 div()
                     .flex_1()
-                    .p(px(12.0))
+                    .min_w_0()
+                    .p(t.pad(12.0))
                     .bg(t.bg_oled)
                     .border_1()
                     .border_color(t.outline_subtle)
                     .rounded(px(12.0))
+                    .overflow_hidden()
                     .text_xs()
                     .font_family(FONT_MONO)
                     .text_color(t.on_surface)
                     .child(preview_cmd),
             )
             .child(
-                widgets::m3_button(t, "copy-cli", "Copy CLI", Some(Icon::Copy), false).on_click(
-                    cx.listener(move |this, _, _, cx| {
+                widgets::m3_button(t, "copy-cli", "Copy CLI", Some(Icon::Copy), false)
+                    .tooltip(widgets::tip(
+                        t,
+                        "Copy the exact wl-screenrec command to your clipboard",
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(preview_for_copy.clone()));
                         this.status_notice = Some("Copied CLI command to clipboard".into());
                         cx.notify();
-                    }),
-                ),
+                    })),
             ),
     );
 
@@ -144,9 +151,27 @@ pub fn render_logs_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl 
     } else {
         for entry in &logs {
             let color = match entry.level {
-                LogLevel::Error => t.on_record_container,
-                LogLevel::Warn => t.amber,
-                LogLevel::System => t.primary,
+                LogLevel::Error => {
+                    if t.is_light {
+                        t.record
+                    } else {
+                        t.on_record_container
+                    }
+                }
+                LogLevel::Warn => {
+                    if t.is_light {
+                        t.on_amber_container
+                    } else {
+                        t.amber
+                    }
+                }
+                LogLevel::System => {
+                    if t.is_light {
+                        t.primary_hover
+                    } else {
+                        t.primary
+                    }
+                }
                 LogLevel::Info => t.on_surface_variant,
             };
             log_rows = log_rows.child(
@@ -165,10 +190,17 @@ pub fn render_logs_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl 
         .collect::<Vec<_>>()
         .join("\n");
 
+    let log_count = logs.len();
+    let log_sub = if log_count == 0 {
+        "Real-time stderr and lifecycle events".to_string()
+    } else {
+        format!("{log_count} line(s) captured")
+    };
+
     let console_card = widgets::m3_card(
         t,
         "Live Process Console",
-        Some("Real-time stderr and lifecycle events"),
+        Some(&log_sub),
         Some(Icon::Terminal),
     )
     .child(
@@ -176,33 +208,33 @@ pub fn render_logs_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl 
             .flex()
             .items_center()
             .justify_end()
-            .gap(px(8.0))
-            .px(px(16.0))
-            .py(px(10.0))
+            .gap(t.gap(8.0))
+            .px(t.pad(16.0))
+            .py(t.pad(10.0))
             .border_t_1()
             .border_b_1()
             .border_color(t.outline_subtle)
             .child(
-                widgets::m3_button(t, "copy-logs", "Copy Logs", Some(Icon::Copy), false).on_click(
-                    cx.listener(move |this, _, _, cx| {
+                widgets::m3_button(t, "copy-logs", "Copy Logs", Some(Icon::Copy), false)
+                    .tooltip(widgets::tip(t, "Copy all console log lines to clipboard"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(logs_for_copy.clone()));
                         this.status_notice = Some("Copied process logs to clipboard".into());
                         cx.notify();
-                    }),
-                ),
+                    })),
             )
             .child(
-                widgets::m3_button(t, "clear-logs", "Clear", Some(Icon::Delete), false).on_click(
-                    cx.listener(|this, _, _, cx| {
+                widgets::m3_button(t, "clear-logs", "Clear", Some(Icon::Delete), false)
+                    .tooltip(widgets::tip(t, "Clear console output history"))
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.process.clear_logs();
                         cx.notify();
-                    }),
-                ),
+                    })),
             ),
     )
     .child(log_rows);
 
-    let mut shell_btns = div().flex().items_center().gap(px(6.0));
+    let mut shell_btns = div().flex().flex_wrap().items_center().gap(px(6.0));
     for (idx, &shell) in CompletionShell::ALL.iter().enumerate() {
         shell_btns = shell_btns.child(
             widgets::m3_button(t, ("gen-comp", idx), shell.label(), None, false).on_click(
@@ -229,7 +261,7 @@ pub fn render_logs_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl 
     div()
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(t.gap(14.0))
         .child(diag_card)
         .child(cli_card)
         .child(console_card)

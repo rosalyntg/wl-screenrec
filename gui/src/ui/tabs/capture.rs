@@ -16,6 +16,7 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
 
     let mode_control = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(6.0))
         .child(
@@ -28,6 +29,7 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
             .on_click(cx.listener(|this, _, _, cx| {
                 this.store.current.capture_mode = CaptureMode::Display;
                 this.persist();
+                this.sync_preview_target();
                 cx.notify();
             })),
         )
@@ -41,6 +43,7 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
             .on_click(cx.listener(|this, _, _, cx| {
                 this.store.current.capture_mode = CaptureMode::Region;
                 this.persist();
+                this.sync_preview_target();
                 cx.notify();
             })),
         );
@@ -61,8 +64,8 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
         let mut display_grid = div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .p(px(16.0))
+            .gap(t.gap(8.0))
+            .p(t.pad(16.0))
             .border_t_1()
             .border_color(t.outline_subtle);
 
@@ -101,19 +104,37 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
                 .flex()
                 .items_center()
                 .justify_between()
-                .px(px(14.0))
-                .py(px(10.0))
+                .px(t.pad(14.0))
+                .py(t.pad(10.0))
                 .rounded(px(12.0))
+                .border_1()
+                .border_color(if auto_selected { t.primary } else { t.surface_low })
                 .bg(if auto_selected {
                     t.primary_container
                 } else {
                     t.surface_low
                 })
-                .hover(move |s| s.bg(t.surface_hover))
+                .hover(move |s| {
+                    s.bg(if auto_selected {
+                        t.primary_container_hover
+                    } else {
+                        t.surface_hover
+                    })
+                })
+                .active(|s| s.opacity(0.85))
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.store.current.output.clear();
+                    if let Some(max_hz) = this
+                        .store
+                        .current
+                        .clamp_max_fps_to_display(&this.probe.displays)
+                    {
+                        this.status_notice =
+                            Some(format!("Adjusted Max FPS to display limit ({max_hz} Hz)"));
+                    }
                     this.persist();
+                    this.sync_preview_target();
                     cx.notify();
                 }))
                 .child(
@@ -149,19 +170,37 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px(px(14.0))
-                    .py(px(10.0))
+                    .px(t.pad(14.0))
+                    .py(t.pad(10.0))
                     .rounded(px(12.0))
+                    .border_1()
+                    .border_color(if selected { t.primary } else { t.surface_low })
                     .bg(if selected {
                         t.primary_container
                     } else {
                         t.surface_low
                     })
-                    .hover(move |s| s.bg(t.surface_hover))
+                    .hover(move |s| {
+                        s.bg(if selected {
+                            t.primary_container_hover
+                        } else {
+                            t.surface_hover
+                        })
+                    })
+                    .active(|s| s.opacity(0.85))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.store.current.output = disp_name.clone();
+                        if let Some(max_hz) = this
+                            .store
+                            .current
+                            .clamp_max_fps_to_display(&this.probe.displays)
+                        {
+                            this.status_notice =
+                                Some(format!("Adjusted Max FPS to display limit ({max_hz} Hz)"));
+                        }
                         this.persist();
+                        this.sync_preview_target();
                         cx.notify();
                     }))
                     .child(
@@ -194,8 +233,10 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
             div()
                 .pt(px(6.0))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .child(
                     div()
                         .text_xs()
@@ -237,6 +278,7 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
 
         let coords_row = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(8.0))
             .child(coord_field(view, cx, "X", FieldId::RegionX, &cfg.region_x))
@@ -259,7 +301,7 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
             ));
     }
 
-    let mut backend_chips = div().flex().items_center().gap(px(6.0));
+    let mut backend_chips = div().flex().flex_wrap().items_center().gap(px(6.0));
     for (idx, &backend) in CaptureBackend::ALL.iter().enumerate() {
         backend_chips = backend_chips.child(
             widgets::m3_chip(
@@ -290,6 +332,7 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
             |this, _, _, cx| {
                 this.store.current.cap_cursor = !this.store.current.cap_cursor;
                 this.persist();
+                this.sync_preview_target();
                 cx.notify();
             },
         )),
@@ -298,7 +341,12 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
         t,
         "Damage-Aware Copying",
         "omits --no-damage when On (recommended)",
-        widgets::m3_switch(t, "toggle-damage", cfg.damage, false).on_click(cx.listener(
+        widgets::m3_switch(t, "toggle-damage", cfg.damage, false)
+            .tooltip(widgets::tip(
+                t,
+                "Only copies changed screen regions to reduce GPU bandwidth; disable (--no-damage) only if you see visual artifacts",
+            ))
+            .on_click(cx.listener(
             |this, _, _, cx| {
                 this.store.current.damage = !this.store.current.damage;
                 this.persist();
@@ -316,7 +364,7 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
     div()
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(t.gap(14.0))
         .child(source_card)
         .child(behavior_card)
 }

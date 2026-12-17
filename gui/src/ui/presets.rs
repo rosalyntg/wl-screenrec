@@ -13,7 +13,13 @@ use crate::{
 pub fn render_presets_view(view: &StudioView, cx: &mut Context<StudioView>) -> impl IntoElement {
     let t = view.theme();
 
-    let mut builtin_list = div().flex().flex_col().gap(px(8.0)).p(px(16.0));
+    let mut builtin_list = div()
+        .flex()
+        .flex_col()
+        .gap(t.gap(8.0))
+        .p(t.pad(16.0))
+        .border_t_1()
+        .border_color(t.outline_subtle);
     for (idx, preset) in AppStore::builtin_profiles().into_iter().enumerate() {
         let active = view.store.active_profile == preset.name;
         let name = preset.name.clone();
@@ -23,16 +29,30 @@ pub fn render_presets_view(view: &StudioView, cx: &mut Context<StudioView>) -> i
         builtin_list = builtin_list.child(
             div()
                 .id(("preset-card-b", idx))
-                .px(px(14.0))
-                .py(px(12.0))
+                .px(t.pad(14.0))
+                .py(t.pad(11.0))
                 .rounded(px(14.0))
+                .border_1()
+                .border_color(if active { t.primary } else { t.surface_low })
                 .bg(if active {
                     t.primary_container
                 } else {
                     t.surface_low
                 })
-                .hover(move |s| s.bg(t.surface_hover))
+                .hover(move |s| {
+                    s.bg(if active {
+                        t.primary_container_hover
+                    } else {
+                        t.surface_hover
+                    })
+                    .border_color(if active { t.primary } else { t.outline_subtle })
+                })
+                .active(|s| s.opacity(0.85))
                 .cursor_pointer()
+                .tooltip(widgets::tip(
+                    t,
+                    format!("Apply '{}' recording preset", preset.name),
+                ))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.apply_profile(name.clone(), cfg.clone());
                     cx.notify();
@@ -43,6 +63,8 @@ pub fn render_presets_view(view: &StudioView, cx: &mut Context<StudioView>) -> i
                 .gap(px(12.0))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(3.0))
@@ -83,10 +105,17 @@ pub fn render_presets_view(view: &StudioView, cx: &mut Context<StudioView>) -> i
             .child(builtin_list);
 
     // Custom profiles card
-    let mut custom_body = div().flex().flex_col().gap(px(10.0)).p(px(16.0));
+    let mut custom_body = div()
+        .flex()
+        .flex_col()
+        .gap(t.gap(10.0))
+        .p(t.pad(16.0))
+        .border_t_1()
+        .border_color(t.outline_subtle);
     custom_body = custom_body.child(
         div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(10.0))
             .child(
@@ -143,16 +172,31 @@ pub fn render_presets_view(view: &StudioView, cx: &mut Context<StudioView>) -> i
                         div()
                             .id(("preset-card-c", idx))
                             .flex_1()
-                            .px(px(14.0))
-                            .py(px(10.0))
+                            .min_w_0()
+                            .px(t.pad(14.0))
+                            .py(t.pad(10.0))
                             .rounded(px(14.0))
+                            .border_1()
+                            .border_color(if active { t.primary } else { t.surface_low })
                             .bg(if active {
                                 t.primary_container
                             } else {
                                 t.surface_low
                             })
-                            .hover(move |s| s.bg(t.surface_hover))
+                            .hover(move |s| {
+                                s.bg(if active {
+                                    t.primary_container_hover
+                                } else {
+                                    t.surface_hover
+                                })
+                                .border_color(if active { t.primary } else { t.outline_subtle })
+                            })
+                            .active(|s| s.opacity(0.85))
                             .cursor_pointer()
+                            .tooltip(widgets::tip(
+                                t,
+                                format!("Load saved profile '{}'", profile.name),
+                            ))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.apply_profile(name.clone(), cfg.clone());
                                 cx.notify();
@@ -187,12 +231,17 @@ pub fn render_presets_view(view: &StudioView, cx: &mut Context<StudioView>) -> i
                     .child(
                         div()
                             .id(("preset-del-c", idx))
-                            .w(px(36.0))
-                            .h(px(36.0))
+                            .flex_shrink_0()
+                            .w(t.s(36.0))
+                            .h(t.s(36.0))
                             .rounded_full()
                             .bg(t.surface_high)
-                            .hover(move |s| s.bg(t.record_container))
+                            .border_1()
+                            .border_color(t.outline_subtle)
+                            .hover(move |s| s.bg(t.record_container).border_color(t.record))
+                            .active(|s| s.opacity(0.85))
                             .cursor_pointer()
+                            .tooltip(widgets::tip(t, "Delete custom profile"))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -200,7 +249,7 @@ pub fn render_presets_view(view: &StudioView, cx: &mut Context<StudioView>) -> i
                                 this.delete_custom_profile(&del_name);
                                 cx.notify();
                             }))
-                            .child(Icon::Delete.render(18.0, t.on_surface_variant)),
+                            .child(Icon::Delete.render(t.icon(17.0), t.on_surface_variant)),
                     ),
             );
         }
@@ -218,7 +267,7 @@ pub fn render_presets_view(view: &StudioView, cx: &mut Context<StudioView>) -> i
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(t.gap(14.0))
         .child(builtins_card)
         .child(custom_card)
 }

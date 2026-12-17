@@ -6498,11 +6498,16 @@ dependencies = [
  "dirs",
  "gpui",
  "gpui_platform",
+ "image",
+ "libc",
+ "memmap2",
  "nix",
  "serde",
+ "smallvec",
  "toml 0.8.23",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-wlr",
 ]
 
 [[package]]

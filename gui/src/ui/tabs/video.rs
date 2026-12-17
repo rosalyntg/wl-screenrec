@@ -3,7 +3,7 @@ use gpui::{
 };
 
 use crate::{
-    config::{KeyValue, LowPowerMode, SizeUnit, VideoCodec},
+    config::{KeyValue, LowPowerMode, RecorderConfig, SizeUnit, VideoCodec},
     icons::Icon,
     theme::FONT_MONO,
     ui::{FieldId, StudioView, widgets},
@@ -44,6 +44,7 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
         .unwrap_or_else(|| "invalid".into());
     let bitrate_control = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(8.0))
         .child(
@@ -69,8 +70,31 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                 .child(format!("= {bps_label}")),
         );
 
-    let max_fps_control = div()
+    let max_hz = cfg.active_display_max_hz(&view.probe.displays);
+    let active_disp_name = cfg
+        .active_display(&view.probe.displays)
+        .map(|d| d.name.clone());
+    let max_fps_placeholder = max_hz
+        .map(|hz| format!("max {hz}"))
+        .unwrap_or_else(|| "max Hz".into());
+    let max_fps_chip_label = max_hz
+        .map(|hz| format!("Max ({hz}Hz)"))
+        .unwrap_or_else(|| "Max Hz".into());
+    let max_fps_input_tip = match max_hz {
+        Some(hz) => format!(
+            "Custom capture framerate limit (1 to {hz} Hz, capped to your display's detected refresh rate). Leave empty to capture full {hz} Hz."
+        ),
+        None => "Custom capture framerate limit (-m, --max-fps). Leave empty for full native display refresh rate.".into(),
+    };
+    let max_fps_row_sub = match (&active_disp_name, max_hz) {
+        (Some(name), Some(hz)) => format!("-m, --max-fps ({name} @ {hz} Hz ceiling)"),
+        (None, Some(hz)) => format!("-m, --max-fps ({hz} Hz display ceiling)"),
+        _ => "-m, --max-fps (native display Hz by default)".into(),
+    };
+
+    let mut max_fps_control = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(6.0))
         .child(
@@ -78,53 +102,71 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
                 t,
                 "input-max-fps",
                 &cfg.max_fps,
-                "unlimited",
+                &max_fps_placeholder,
                 view.active_field == Some(FieldId::MaxFps),
                 86.0,
             )
+            .tooltip(widgets::tip(t, max_fps_input_tip))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.focus_field(FieldId::MaxFps, window, cx);
             })),
         )
         .child(
-            widgets::m3_chip(t, "fps-unlim", "Auto", cfg.max_fps.is_empty()).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.store.current.max_fps.clear();
-                    this.persist();
-                    cx.notify();
+            widgets::m3_chip(
+                t,
+                "fps-unlim",
+                max_fps_chip_label,
+                cfg.max_fps.trim().is_empty(),
+            )
+            .tooltip(widgets::tip(
+                t,
+                match max_hz {
+                    Some(hz) => format!(
+                        "Capture at your monitor's full detected {hz} Hz refresh rate (omits -m)"
+                    ),
+                    None => "Capture at your monitor's full native refresh rate (omits -m)".into(),
                 },
-            )),
-        )
-        .child(
-            widgets::m3_chip(t, "fps-30", "30", cfg.max_fps == "30").on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.store.current.max_fps = "30".into();
-                    this.persist();
-                    cx.notify();
-                },
-            )),
-        )
-        .child(
-            widgets::m3_chip(t, "fps-60", "60", cfg.max_fps == "60").on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.store.current.max_fps = "60".into();
-                    this.persist();
-                    cx.notify();
-                },
-            )),
-        )
-        .child(
-            widgets::m3_chip(t, "fps-120", "120", cfg.max_fps == "120").on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.store.current.max_fps = "120".into();
-                    this.persist();
-                    cx.notify();
-                },
-            )),
+            ))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.store.current.max_fps.clear();
+                this.persist();
+                cx.notify();
+            })),
         );
+
+    for (idx, stop) in RecorderConfig::dynamic_fps_stops(max_hz)
+        .into_iter()
+        .enumerate()
+    {
+        let stop_str = stop.to_string();
+        let selected = cfg.max_fps.trim() == stop_str;
+        max_fps_control = max_fps_control.child(
+            widgets::m3_chip(t, ("fps-stop", idx), stop_str.clone(), selected)
+                .tooltip(widgets::tip(
+                    t,
+                    format!("Cap capture framerate to {stop} fps (-m {stop})"),
+                ))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store.current.max_fps = stop_str.clone();
+                    this.persist();
+                    cx.notify();
+                })),
+        );
+    }
+
+    if let Some(hz) = max_hz {
+        max_fps_control = max_fps_control.child(
+            div()
+                .text_xs()
+                .font_family(FONT_MONO)
+                .text_color(t.on_surface_muted)
+                .child(format!("limit: {hz} Hz")),
+        );
+    }
 
     let res_control = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(6.0))
         .child(
@@ -205,6 +247,7 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
 
     let pixfmt_control = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(6.0))
         .child(
@@ -267,8 +310,20 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
         t,
         "Hardware GPU Encoding",
         "omits --no-hw when On",
-        widgets::m3_switch(t, "toggle-hw", cfg.hw, custom_enc_active).on_click(cx.listener(
-            |this, _, _, cx| {
+        widgets::m3_switch(t, "toggle-hw", cfg.hw, custom_enc_active)
+            .tooltip(widgets::tip(
+                t,
+                if custom_enc_active {
+                    "Ignored while a custom --ffmpeg-encoder is set below"
+                } else {
+                    "Use VAAPI GPU hardware acceleration (disable to pass --no-hw for software CPU encoding)"
+                },
+            ))
+            .on_click(cx.listener(
+            move |this, _, _, cx| {
+                if custom_enc_active {
+                    return;
+                }
                 this.store.current.hw = !this.store.current.hw;
                 this.persist();
                 cx.notify();
@@ -285,7 +340,7 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
     .child(widgets::setting_row(
         t,
         "Max Framerate",
-        "-m, --max-fps",
+        &max_fps_row_sub,
         max_fps_control,
     ))
     .child(widgets::setting_row(
@@ -317,7 +372,7 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
         })),
     ));
 
-    let mut lp_chips = div().flex().items_center().gap(px(6.0));
+    let mut lp_chips = div().flex().flex_wrap().items_center().gap(px(6.0));
     for (idx, &mode) in LowPowerMode::ALL.iter().enumerate() {
         lp_chips = lp_chips.child(
             widgets::m3_chip(t, ("lp-mode", idx), mode.label(), cfg.low_power == mode).on_click(
@@ -332,6 +387,7 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
 
     let mut dri_chips = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(6.0))
         .child(
@@ -392,7 +448,12 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
         t,
         "Experimental Vulkan",
         "--experimental-vulkan (requires feature build)",
-        widgets::m3_switch(t, "toggle-vulkan", cfg.experimental_vulkan, false).on_click(
+        widgets::m3_switch(t, "toggle-vulkan", cfg.experimental_vulkan, false)
+            .tooltip(widgets::tip(
+                t,
+                "Use experimental Vulkan video encoder (requires wl-screenrec built with --features experimental-vulkan)",
+            ))
+            .on_click(
             cx.listener(|this, _, _, cx| {
                 this.store.current.experimental_vulkan = !this.store.current.experimental_vulkan;
                 this.persist();
@@ -404,8 +465,8 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
     let mut enc_opts_list = div()
         .flex()
         .flex_col()
-        .gap(px(8.0))
-        .p(px(16.0))
+        .gap(t.gap(8.0))
+        .p(t.pad(16.0))
         .border_t_1()
         .border_color(t.outline_subtle);
     enc_opts_list = enc_opts_list.child(
@@ -422,13 +483,14 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
             )
             .child(
                 widgets::m3_button(t, "add-enc-opt", "Add Option", Some(Icon::Add), false)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let new_idx = this.store.current.ffmpeg_encoder_options.len();
                         this.store
                             .current
                             .ffmpeg_encoder_options
                             .push(KeyValue::default());
                         this.persist();
-                        cx.notify();
+                        this.focus_field(FieldId::EncoderOptKey(new_idx), window, cx);
                     })),
             ),
     );
@@ -437,6 +499,7 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
         enc_opts_list = enc_opts_list.child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(8.0))
                 .child(
@@ -513,7 +576,7 @@ pub fn render_video_tab(view: &StudioView, cx: &mut Context<StudioView>) -> impl
     div()
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(t.gap(14.0))
         .child(encoding_card)
         .child(hw_card)
         .child(advanced_card)

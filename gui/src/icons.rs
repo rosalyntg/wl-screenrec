@@ -22,6 +22,9 @@ pub enum Icon {
     Add,
     Check,
     Close,
+    LightMode,
+    DarkMode,
+    Palette,
 }
 
 impl Icon {
@@ -47,6 +50,9 @@ impl Icon {
             Self::Add => include_bytes!("../assets/icons/add.svg"),
             Self::Check => include_bytes!("../assets/icons/check.svg"),
             Self::Close => include_bytes!("../assets/icons/close.svg"),
+            Self::LightMode => include_bytes!("../assets/icons/light_mode.svg"),
+            Self::DarkMode => include_bytes!("../assets/icons/dark_mode.svg"),
+            Self::Palette => include_bytes!("../assets/icons/palette.svg"),
         }
     }
 

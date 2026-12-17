@@ -5,19 +5,36 @@ pub mod tabs;
 pub mod transport;
 pub mod widgets;
 
-use std::time::Duration;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use gpui::{
-    ClipboardItem, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    Animation, AnimationExt as _, Bounds, ClipboardItem, Context, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, Keystroke, MouseButton, MouseMoveEvent, MouseUpEvent,
+    ParentElement, PathPromptOptions, Pixels, Point, Render, RenderImage,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, ease_out_quint, px,
 };
 
 use crate::{
-    config::{AppStore, CompletionShell, IssueSeverity, NamedProfile, RecorderConfig},
+    camera::{CameraCaptureHandle, CameraCorner, CameraShape},
+    config::{
+        AppStore, AudioCaptureMode, CaptureMode, CompletionShell, IssueSeverity, NamedProfile,
+        RecorderConfig, SavedClip,
+    },
     icons::Icon,
-    probe::{SystemProbe, run_slurp},
-    process::{LogLevel, PollEvent, ProcessController, RecordingState, format_bytes},
-    theme::{FONT_MONO, OledM3},
+    live_preview::{LivePreviewHandle, PreviewTarget},
+    probe::{
+        SystemProbe, abbreviate_home, free_disk_bytes, probe_active_audio_apps,
+        resolve_wl_screenrec_binary, run_slurp,
+    },
+    process::{
+        LogLevel, PollEvent, ProcessController, RecordingState, format_bytes, open_with_xdg,
+        send_desktop_notification,
+    },
+    theme::{FONT_MONO, OledM3, build_hue_spectrum_image, format_hex_rgb, hsl_to_rgb},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,16 +57,16 @@ impl NavSection {
         match self {
             Self::Record => "Record",
             Self::Presets => "Presets",
-            Self::Advanced => "Advanced",
+            Self::Advanced => "Settings",
             Self::Console => "Console",
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Record => "Screen Recorder",
+            Self::Record => "WL ScreenRec",
             Self::Presets => "Presets & Profiles",
-            Self::Advanced => "Advanced Settings",
+            Self::Advanced => "Settings",
             Self::Console => "Console & Diagnostics",
         }
     }
@@ -57,6 +74,7 @@ impl NavSection {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdvancedTab {
+    Appearance,
     Capture,
     Video,
     Audio,
@@ -66,6 +84,7 @@ pub enum AdvancedTab {
 
 impl AdvancedTab {
     pub const ALL: &'static [Self] = &[
+        Self::Appearance,
         Self::Capture,
         Self::Video,
         Self::Audio,
@@ -75,11 +94,23 @@ impl AdvancedTab {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Appearance => "Appearance",
             Self::Capture => "Capture",
             Self::Video => "Video & GPU",
             Self::Audio => "Audio",
             Self::Output => "Output & Muxer",
             Self::Replay => "Replay Buffer",
+        }
+    }
+
+    pub fn icon(self) -> Icon {
+        match self {
+            Self::Appearance => Icon::Palette,
+            Self::Capture => Icon::Display,
+            Self::Video => Icon::Videocam,
+            Self::Audio => Icon::VolumeUp,
+            Self::Output => Icon::Folder,
+            Self::Replay => Icon::Replay,
         }
     }
 }
@@ -105,6 +136,7 @@ pub enum FieldId {
     AudioBackend,
     AudioBitrate,
     FfmpegAudioEncoder,
+    OutputDir,
     Filename,
     FfmpegMuxer,
     MuxerOptKey(usize),
@@ -112,6 +144,25 @@ pub enum FieldId {
     HistorySeconds,
     BinaryPath,
     NewProfileName,
+    AccentHex,
+    AutoStopMinutes,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum CameraDrag {
+    Move {
+        start_mouse: Point<Pixels>,
+        start_pos_x: f32,
+        start_pos_y: f32,
+        stage_w: f32,
+        stage_h: f32,
+    },
+    Resize {
+        start_mouse: Point<Pixels>,
+        start_width_frac: f32,
+        stage_w: f32,
+        stage_h: f32,
+    },
 }
 
 pub struct StudioView {
@@ -126,45 +177,228 @@ pub struct StudioView {
     pub new_profile_name: String,
     pub status_notice: Option<String>,
     pub runtime_error: Option<String>,
+
+    // Responsive window viewport dimensions
+    pub viewport_w: f32,
+    pub viewport_h: f32,
+
+    // Live Wayland video preview state
+    pub preview_enabled: bool,
+    pub preview_crop_to_area: bool,
+    pub preview_handle: LivePreviewHandle,
+    pub preview_image: Option<Arc<RenderImage>>,
+    pub preview_gen: u64,
+    pub preview_dims: (u32, u32),
+    pub preview_source_label: String,
+
+    // In-canvas OBS-style movable & resizable webcam overlay state (zero desktop window clutter)
+    pub camera_capture: CameraCaptureHandle,
+    pub camera_image: Option<Arc<RenderImage>>,
+    pub camera_gen: u64,
+    pub camera_drag: Option<CameraDrag>,
+
+    // QoL: pre-recording countdown, post-recording actions, shortcuts sheet & draggable spectrum bar
+    pub countdown_remaining: Option<u8>,
+    pub countdown_deadline: Option<Instant>,
+    pub auto_stop_input: String,
+    pub last_saved_clip: Option<SavedClip>,
+    pub confirm_delete_clip: Option<String>,
+    pub show_shortcuts: bool,
+    pub hue_spectrum_img: Arc<RenderImage>,
+    pub hue_bar_bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
+    pub is_dragging_hue: bool,
+
     _ticker: Task<()>,
+    _key_sub: Subscription,
+    _activation_sub: Subscription,
 }
 
 impl StudioView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut store = AppStore::load();
+        // Privacy hygiene: never turn on the webcam automatically on cold launch
+        store.camera.enabled = false;
+        // Migrate old untouched default filename to wlscreenrec_<timestamp>.ext
+        if store.current.filename.trim() == "screenrecord.mp4" {
+            store.current.filename = "wlscreenrec.mp4".into();
+            store.current.auto_timestamp = true;
+        }
+        // Prune deleted files from persisted recent recordings list
+        store
+            .recent_clips
+            .retain(|c| PathBuf::from(&c.full_path).exists());
+        store.recent_clips.truncate(10);
         let probe = SystemProbe::run(&store.current.binary_path);
+
+        // Migrate legacy audio bool -> 4-mode AudioCaptureMode cleanly
+        if store.current.audio && store.current.audio_mode == AudioCaptureMode::Muted {
+            let is_mon = store.current.audio_device.ends_with(".monitor");
+            store.current.audio_mode = if is_mon {
+                store.current.desktop_audio_device = store.current.audio_device.clone();
+                AudioCaptureMode::Desktop
+            } else {
+                store.current.mic_audio_device = store.current.audio_device.clone();
+                AudioCaptureMode::Mic
+            };
+        }
+        store.current.sync_audio_from_mode(&probe.audio_sources);
 
         if store.current.output.is_empty() && probe.displays.len() > 1 {
             store.current.output = probe.displays[0].name.clone();
         }
+        store.current.clamp_max_fps_to_display(&probe.displays);
+        if (store.camera.device.is_empty()
+            || !probe.camera_devices.iter().any(|c| c.path == store.camera.device))
+            && let Some(first_cam) = probe.camera_devices.first()
+        {
+            store.camera.device = first_cam.path.clone();
+        }
 
+        let initial_target = compute_preview_target(
+            &store.current,
+            true,
+            true,
+            NavSection::Record,
+            store.appearance.preview_fps.interval_ms(),
+        );
+        let preview_handle = LivePreviewHandle::start(initial_target);
+        let camera_capture = CameraCaptureHandle::new();
+
+        // 42ms (~24 fps) ticker drives live screen preview, in-canvas webcam feed, and process telemetry
         let ticker = cx.spawn(async move |this, cx| {
+            let mut ticks: u32 = 0;
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(250))
+                    .timer(Duration::from_millis(42))
                     .await;
+                ticks = ticks.wrapping_add(1);
                 let keep_going = this.update(cx, |view, cx| {
-                    match view.process.poll() {
-                        PollEvent::ExitedOk { file, size_bytes } => {
-                            let size_txt = size_bytes
-                                .map(|b| format!(" ({})", format_bytes(b)))
-                                .unwrap_or_default();
-                            view.status_notice = Some(format!("Saved {file}{size_txt}"));
-                            cx.notify();
+                    let mut dirty = false;
+
+                    // 1. Pull newest live screen preview frame and drop previous GPU texture
+                    if view.preview_enabled
+                        && view.nav == NavSection::Record
+                        && let Some(snap) = view.preview_handle.take_if_newer(view.preview_gen)
+                    {
+                        if let Some(old) = view.preview_image.replace(snap.image) {
+                            cx.drop_image(old, None);
                         }
-                        PollEvent::ExitedErr { code, summary } => {
-                            view.status_notice = Some(format!("Recording failed (exit {code})"));
-                            view.runtime_error = Some(summary);
-                            cx.notify();
+                        view.preview_gen = snap.generation;
+                        view.preview_dims = (snap.width, snap.height);
+                        view.preview_source_label = snap.source_label;
+                        dirty = true;
+                    }
+
+                    // 2. Pull newest in-canvas webcam overlay frame when enabled
+                    if view.store.camera.enabled && view.nav == NavSection::Record {
+                        let square = view.store.camera.shape == CameraShape::Circle;
+                        if let Some(snap) = view.camera_capture.take_frame(
+                            view.camera_gen,
+                            view.store.camera.mirror,
+                            square,
+                            false,
+                        ) {
+                            if let Some(old) = view.camera_image.replace(snap.image) {
+                                cx.drop_image(old, None);
+                            }
+                            view.camera_gen = snap.generation;
+                            dirty = true;
                         }
-                        PollEvent::StateChanged => {
-                            cx.notify();
-                        }
-                        PollEvent::None => {
-                            if view.process.is_running() {
-                                cx.notify();
+                    }
+
+                    // 3. Drive pre-recording countdown timer if active
+                    if let Some(deadline) = view.countdown_deadline {
+                        let now = Instant::now();
+                        if now >= deadline {
+                            view.countdown_deadline = None;
+                            view.countdown_remaining = None;
+                            view.start_recording();
+                            dirty = true;
+                        } else {
+                            let rem = (deadline.duration_since(now).as_secs_f32().ceil() as u8)
+                                .max(1);
+                            if view.countdown_remaining != Some(rem) {
+                                view.countdown_remaining = Some(rem);
+                                dirty = true;
                             }
                         }
+                    }
+
+                    // 4. Enforce optional Auto-Stop recording timer cleanly
+                    let auto_mins = view.store.appearance.auto_stop_minutes;
+                    if auto_mins > 0
+                        && view.process.state() == RecordingState::Recording
+                        && view.process.elapsed_secs() >= (auto_mins as u64) * 60
+                    {
+                        view.stop_recording();
+                        view.status_notice =
+                            Some(format!("Auto-stop reached ({auto_mins}m); finalizing..."));
+                        if view.store.appearance.desktop_notifications {
+                            send_desktop_notification(
+                                "Auto-Stop Reached",
+                                &format!("Stopped recording after {auto_mins} min"),
+                            );
+                        }
+                        dirty = true;
+                    }
+
+                    // 5. Poll wl-screenrec child process & background camera composite every ~210ms
+                    if ticks % 5 == 0 {
+                        match view.process.poll() {
+                            PollEvent::ExitedOk { file, size_bytes } => {
+                                let size_label = size_bytes
+                                    .map(format_bytes)
+                                    .unwrap_or_else(|| "saved".into());
+                                let display_name = PathBuf::from(&file)
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or(&file)
+                                    .to_string();
+                                let clip = SavedClip {
+                                    full_path: file.clone(),
+                                    display_name: display_name.clone(),
+                                    size_label: size_label.clone(),
+                                    saved_at: chrono::Local::now().format("%H:%M").to_string(),
+                                };
+                                view.last_saved_clip = Some(clip.clone());
+                                view.store
+                                    .recent_clips
+                                    .retain(|c| c.full_path != clip.full_path);
+                                view.store.recent_clips.insert(0, clip);
+                                view.store.recent_clips.truncate(10);
+                                view.persist();
+                                view.status_notice =
+                                    Some(format!("Saved {display_name} ({size_label})"));
+                                if view.store.appearance.desktop_notifications {
+                                    send_desktop_notification(
+                                        "Recording Saved",
+                                        &format!("{display_name} ({size_label})"),
+                                    );
+                                }
+                                dirty = true;
+                            }
+                            PollEvent::ExitedErr { code, summary } => {
+                                view.status_notice = Some(format!("Recording failed (exit {code})"));
+                                view.runtime_error = Some(summary);
+                                dirty = true;
+                            }
+                            PollEvent::StateChanged => {
+                                if view.process.state() == RecordingState::Compositing {
+                                    view.status_notice =
+                                        Some("Compositing camera overlay into video...".into());
+                                }
+                                dirty = true;
+                            }
+                            PollEvent::None => {
+                                if view.process.is_running() {
+                                    dirty = true;
+                                }
+                            }
+                        }
+                    }
+
+                    if dirty {
+                        cx.notify();
                     }
                 });
                 if keep_going.is_err() {
@@ -173,10 +407,27 @@ impl StudioView {
             }
         });
 
+        let initial_auto_stop = if store.appearance.auto_stop_minutes > 0 {
+            store.appearance.auto_stop_minutes.to_string()
+        } else {
+            String::new()
+        };
+
+        // Global window-level keystroke observer so F9, Ctrl+R, F10, Space, 1-4, ? ALWAYS work even if focus shifts
+        let key_sub = cx.observe_keystrokes(|this, event, window, cx| {
+            this.handle_keystroke(&event.keystroke, window, cx);
+        });
+
+        let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                window.focus(&this.focus_handle, cx);
+            }
+        });
+
         Self {
             focus_handle: cx.focus_handle(),
             nav: NavSection::Record,
-            adv_tab: AdvancedTab::Capture,
+            adv_tab: AdvancedTab::Appearance,
             active_field: None,
             is_probing: false,
             store,
@@ -185,16 +436,51 @@ impl StudioView {
             new_profile_name: String::new(),
             status_notice: None,
             runtime_error: None,
+            viewport_w: 1100.0,
+            viewport_h: 820.0,
+            preview_enabled: true,
+            preview_crop_to_area: true,
+            preview_handle,
+            preview_image: None,
+            preview_gen: 0,
+            preview_dims: (0, 0),
+            preview_source_label: String::new(),
+            camera_capture,
+            camera_image: None,
+            camera_gen: 0,
+            camera_drag: None,
+            countdown_remaining: None,
+            countdown_deadline: None,
+            auto_stop_input: initial_auto_stop,
+            last_saved_clip: None,
+            confirm_delete_clip: None,
+            show_shortcuts: false,
+            hue_spectrum_img: build_hue_spectrum_image(720, 52),
+            hue_bar_bounds: Arc::new(Mutex::new(None)),
+            is_dragging_hue: false,
             _ticker: ticker,
+            _key_sub: key_sub,
+            _activation_sub: activation_sub,
         }
     }
 
     pub fn theme(&self) -> OledM3 {
-        OledM3::palette()
+        OledM3::from_appearance(&self.store.appearance)
     }
 
     pub fn persist(&self) {
         let _ = self.store.save();
+    }
+
+    pub fn sync_preview_target(&self) {
+        let target = compute_preview_target(
+            &self.store.current,
+            self.preview_enabled,
+            self.preview_crop_to_area,
+            self.nav,
+            self.store.appearance.preview_fps.interval_ms(),
+        );
+        self.preview_handle.update_target(target);
     }
 
     pub fn refresh_probe_async(&mut self, cx: &mut Context<Self>) {
@@ -202,7 +488,7 @@ impl StudioView {
             return;
         }
         self.is_probing = true;
-        self.status_notice = Some("Scanning displays, audio devices, and GPU nodes...".into());
+        self.status_notice = Some("Scanning displays, cameras, and audio devices...".into());
         let custom_bin = self.store.current.binary_path.clone();
         cx.notify();
 
@@ -214,12 +500,33 @@ impl StudioView {
             let _ = this.update(cx, |view, cx| {
                 view.probe = result;
                 view.is_probing = false;
-                view.status_notice = Some(format!(
-                    "Found {} display(s), {} audio source(s), {} GPU node(s)",
-                    view.probe.displays.len(),
-                    view.probe.audio_sources.len(),
-                    view.probe.dri_devices.len(),
-                ));
+                if (view.store.camera.device.is_empty()
+                    || !view
+                        .probe
+                        .camera_devices
+                        .iter()
+                        .any(|c| c.path == view.store.camera.device))
+                    && let Some(first_cam) = view.probe.camera_devices.first()
+                {
+                    view.store.camera.device = first_cam.path.clone();
+                }
+                if let Some(max_hz) = view
+                    .store
+                    .current
+                    .clamp_max_fps_to_display(&view.probe.displays)
+                {
+                    view.persist();
+                    view.status_notice =
+                        Some(format!("Adjusted Max FPS to display limit ({max_hz} Hz)"));
+                } else {
+                    view.status_notice = Some(format!(
+                        "Found {} display(s), {} camera(s), {} audio source(s)",
+                        view.probe.displays.len(),
+                        view.probe.camera_devices.len(),
+                        view.probe.audio_sources.len(),
+                    ));
+                }
+                view.sync_preview_target();
                 cx.notify();
             });
         })
@@ -232,11 +539,14 @@ impl StudioView {
         cx.notify();
     }
 
-    pub fn apply_profile(&mut self, name: String, config: RecorderConfig) {
+    pub fn apply_profile(&mut self, name: String, mut config: RecorderConfig) {
+        config.clamp_max_fps_to_display(&self.probe.displays);
         self.store.active_profile = name.clone();
         self.store.current = config;
         self.active_field = None;
+        self.runtime_error = None;
         self.persist();
+        self.sync_preview_target();
         self.status_notice = Some(format!("Switched to profile '{name}'"));
     }
 
@@ -276,16 +586,314 @@ impl StudioView {
         self.status_notice = Some(format!("Deleted profile '{name}'"));
     }
 
+    pub fn toggle_camera_overlay(&mut self, cx: &mut Context<Self>) {
+        if self.store.camera.enabled {
+            self.store.camera.enabled = false;
+            self.camera_drag = None;
+            self.camera_capture.stop();
+            if let Some(old) = self.camera_image.take() {
+                cx.drop_image(old, None);
+                self.camera_gen = 0;
+            }
+            self.persist();
+            self.status_notice = Some("Camera Overlay disabled".into());
+            cx.notify();
+            return;
+        }
+
+        if !self.probe.has_ffmpeg {
+            self.runtime_error =
+                Some("Camera Overlay requires ffmpeg in PATH to capture V4L2 webcams.".into());
+            self.status_notice = Some("ffmpeg not found".into());
+            cx.notify();
+            return;
+        }
+
+        let device = if !self.store.camera.device.is_empty()
+            && self
+                .probe
+                .camera_devices
+                .iter()
+                .any(|c| c.path == self.store.camera.device)
+        {
+            self.store.camera.device.clone()
+        } else if let Some(first) = self.probe.camera_devices.first() {
+            self.store.camera.device = first.path.clone();
+            first.path.clone()
+        } else {
+            self.runtime_error = Some(
+                "No webcam capture device found under /dev/video*. Connect a webcam and click Refresh."
+                    .into(),
+            );
+            self.status_notice = Some("No webcam detected".into());
+            cx.notify();
+            return;
+        };
+
+        self.runtime_error = None;
+        self.store.camera.enabled = true;
+        self.camera_capture.start_device(&device);
+        self.persist();
+        self.status_notice = Some("Camera Overlay active (drag to move, corner to resize)".into());
+        cx.notify();
+    }
+
+    pub fn snap_camera_corner(&mut self, corner: CameraCorner, cx: &mut Context<Self>) {
+        let (sw, sh) = home::compute_video_stage_dims(self);
+        self.store.camera.snap_to_corner(corner, sw, sh);
+        self.persist();
+        cx.notify();
+    }
+
+    pub fn set_camera_shape(&mut self, shape: CameraShape, cx: &mut Context<Self>) {
+        self.store.camera.shape = shape;
+        let (sw, sh) = home::compute_video_stage_dims(self);
+        self.store.camera.clamp_to_stage(sw, sh);
+        self.camera_gen = 0;
+        self.persist();
+        cx.notify();
+    }
+
+    pub fn toggle_camera_mirror(&mut self, cx: &mut Context<Self>) {
+        self.store.camera.mirror = !self.store.camera.mirror;
+        self.camera_gen = 0;
+        self.persist();
+        cx.notify();
+    }
+
+    pub fn select_camera_device(&mut self, path: String, cx: &mut Context<Self>) {
+        self.store.camera.device = path.clone();
+        self.persist();
+        if self.store.camera.enabled {
+            self.camera_gen = 0;
+            self.camera_capture.start_device(&path);
+            self.status_notice = Some(format!("Camera switched to {path}"));
+        }
+        cx.notify();
+    }
+
+    pub fn set_audio_mode(&mut self, mode: AudioCaptureMode, cx: &mut Context<Self>) {
+        self.store.current.audio_mode = mode;
+        self.store
+            .current
+            .sync_audio_from_mode(&self.probe.audio_sources);
+        self.persist();
+        self.status_notice = Some(format!("Audio: {}", mode.label()));
+        cx.notify();
+    }
+
+    pub fn select_desktop_audio(&mut self, device: String, cx: &mut Context<Self>) {
+        self.store.current.desktop_audio_device = device;
+        if !matches!(
+            self.store.current.audio_mode,
+            AudioCaptureMode::Desktop | AudioCaptureMode::DesktopAndMic
+        ) {
+            self.store.current.audio_mode = AudioCaptureMode::Desktop;
+        }
+        self.store
+            .current
+            .sync_audio_from_mode(&self.probe.audio_sources);
+        self.persist();
+        cx.notify();
+    }
+
+    pub fn select_mic_audio(&mut self, device: String, cx: &mut Context<Self>) {
+        self.store.current.mic_audio_device = device;
+        if !matches!(
+            self.store.current.audio_mode,
+            AudioCaptureMode::Mic | AudioCaptureMode::DesktopAndMic
+        ) {
+            self.store.current.audio_mode = AudioCaptureMode::Mic;
+        }
+        self.store
+            .current
+            .sync_audio_from_mode(&self.probe.audio_sources);
+        self.persist();
+        cx.notify();
+    }
+
+    pub fn toggle_audio_app(&mut self, app_name: String, cx: &mut Context<Self>) {
+        if let Some(pos) = self
+            .store
+            .current
+            .selected_audio_apps
+            .iter()
+            .position(|a| a.eq_ignore_ascii_case(&app_name))
+        {
+            self.store.current.selected_audio_apps.remove(pos);
+        } else {
+            self.store.current.selected_audio_apps.push(app_name);
+        }
+        self.store.current.app_audio_filter = true;
+        if !matches!(
+            self.store.current.audio_mode,
+            AudioCaptureMode::Desktop | AudioCaptureMode::DesktopAndMic
+        ) {
+            self.store.current.audio_mode = AudioCaptureMode::Desktop;
+        }
+        self.store
+            .current
+            .sync_audio_from_mode(&self.probe.audio_sources);
+        self.persist();
+        cx.notify();
+    }
+
+    pub fn refresh_audio_apps_async(&mut self, cx: &mut Context<Self>) {
+        self.status_notice = Some("Scanning active audio apps...".into());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let apps = cx
+                .background_executor()
+                .spawn(async { probe_active_audio_apps() })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                let count = apps.len();
+                view.probe.active_audio_apps = apps;
+                view.status_notice = Some(format!("Found {count} active audio app(s)"));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn pick_output_folder(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose Folder to Save Recordings".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |view, cx| {
+                    let friendly = abbreviate_home(&dir);
+                    view.store.current.output_dir = dir.to_string_lossy().to_string();
+                    view.persist();
+                    view.status_notice = Some(format!("Save folder set to {friendly}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn delete_saved_clip(&mut self, full_path: &str, cx: &mut Context<Self>) {
+        if self.confirm_delete_clip.as_deref() != Some(full_path) {
+            self.confirm_delete_clip = Some(full_path.to_string());
+            cx.notify();
+            return;
+        }
+        self.confirm_delete_clip = None;
+        let _ = std::fs::remove_file(full_path);
+        self.store
+            .recent_clips
+            .retain(|c| c.full_path != full_path);
+        if self
+            .last_saved_clip
+            .as_ref()
+            .is_some_and(|c| c.full_path == full_path)
+        {
+            self.last_saved_clip = None;
+        }
+        self.persist();
+        self.status_notice = Some("Deleted recording file".into());
+        cx.notify();
+    }
+
+    pub fn set_auto_stop_minutes(&mut self, mins: u32) {
+        let clamped = mins.min(1440);
+        self.store.appearance.auto_stop_minutes = clamped;
+        self.auto_stop_input = if clamped > 0 {
+            clamped.to_string()
+        } else {
+            String::new()
+        };
+        self.persist();
+    }
+
+    /// Unified, fail-loud recording toggle invoked by both the Start/Stop CTA and F9 / Ctrl+R.
+    pub fn try_toggle_recording(&mut self) {
+        if self.countdown_remaining.is_some() {
+            self.cancel_countdown();
+            return;
+        }
+        if self.process.is_running() {
+            self.stop_recording();
+            return;
+        }
+        if self.probe.resolved_binary.is_none() {
+            self.probe.resolved_binary =
+                resolve_wl_screenrec_binary(&self.store.current.binary_path);
+        }
+        if self.probe.resolved_binary.is_none() {
+            let msg = "wl-screenrec binary not found in PATH. Install wl-screenrec or set its path in Console.".to_string();
+            self.status_notice = Some("Binary not found".into());
+            self.runtime_error = Some(msg);
+            return;
+        }
+        let issues = self.store.current.validate(&self.probe.displays);
+        if let Some(first_err) = issues.into_iter().find(|i| i.severity == IssueSeverity::Error) {
+            self.status_notice = Some("Fix configuration error to start".into());
+            self.runtime_error = Some(first_err.message);
+            return;
+        }
+        self.begin_recording_or_countdown();
+    }
+
+    pub fn begin_recording_or_countdown(&mut self) {
+        let delay = self.store.appearance.countdown_secs;
+        if delay > 0 && !self.store.current.history_enabled {
+            self.countdown_remaining = Some(delay);
+            self.countdown_deadline = Some(Instant::now() + Duration::from_secs(delay as u64));
+            self.status_notice = Some(format!("Starting recording in {delay}s..."));
+        } else {
+            self.start_recording();
+        }
+    }
+
+    pub fn cancel_countdown(&mut self) {
+        self.countdown_remaining = None;
+        self.countdown_deadline = None;
+        self.status_notice = Some("Countdown cancelled".into());
+    }
+
     pub fn start_recording(&mut self) {
         self.runtime_error = None;
-        match self.process.start(&self.store.current) {
+        self.countdown_remaining = None;
+        self.countdown_deadline = None;
+        let cam_arg = if self.store.camera.enabled && self.camera_capture.is_active() {
+            Some((self.camera_capture.clone(), self.store.camera.clone()))
+        } else {
+            None
+        };
+        let with_cam = cam_arg.is_some();
+
+        match self.process.start_with_options(
+            &self.store.current,
+            cam_arg,
+            &self.probe.active_audio_apps,
+        ) {
             Ok(()) => {
                 let target = self
                     .process
                     .active_output_file()
                     .map(|p| p.display().to_string())
-                    .unwrap_or_default();
-                self.status_notice = Some(format!("Recording to {target}"));
+                    .unwrap_or_else(|| self.store.current.resolved_filename());
+                self.status_notice = Some(if with_cam {
+                    format!("Recording to {target} (+ Camera Overlay)")
+                } else {
+                    format!("Recording to {target}")
+                });
+                if self.store.appearance.desktop_notifications {
+                    let mode_txt = if self.store.current.history_enabled {
+                        "Replay Buffer Active"
+                    } else {
+                        "Recording Started"
+                    };
+                    send_desktop_notification(mode_txt, &target);
+                }
             }
             Err(e) => {
                 let msg = format!("{e:#}");
@@ -299,9 +907,9 @@ impl StudioView {
     pub fn start_virtual_camera(&mut self) {
         self.runtime_error = None;
         let Some(dev) = self.probe.video_devices.last().cloned() else {
-            let msg = "No /dev/video* device found. Load v4l2loopback first (sudo modprobe v4l2loopback).".to_string();
+            let msg = "No v4l2loopback virtual camera output found (physical webcams are used in Camera Overlay). Load v4l2loopback with: sudo modprobe v4l2loopback".to_string();
             self.process.push_system_log(LogLevel::Error, msg.clone());
-            self.status_notice = Some("Virtual Camera unavailable".into());
+            self.status_notice = Some("Virtual Cam requires v4l2loopback".into());
             self.runtime_error = Some(msg);
             return;
         };
@@ -309,7 +917,7 @@ impl StudioView {
         let mut vcam_cfg = self.store.current.clone();
         vcam_cfg.ffmpeg_muxer = "v4l2".into();
         if !vcam_cfg.filename.starts_with("/dev/video") {
-            vcam_cfg.filename = dev.clone();
+            vcam_cfg.filename = dev;
         }
         vcam_cfg.audio = false;
         vcam_cfg.auto_timestamp = false;
@@ -317,7 +925,8 @@ impl StudioView {
 
         match self.process.start(&vcam_cfg) {
             Ok(()) => {
-                self.status_notice = Some(format!("Virtual Camera streaming to {}", vcam_cfg.filename));
+                self.status_notice =
+                    Some(format!("Virtual Camera streaming to {}", vcam_cfg.filename));
             }
             Err(e) => {
                 let msg = format!("{e:#}");
@@ -339,6 +948,12 @@ impl StudioView {
         match self.process.flush_history() {
             Ok(()) => {
                 self.status_notice = Some("Saved replay buffer (SIGUSR1)".into());
+                if self.store.appearance.desktop_notifications {
+                    send_desktop_notification(
+                        "Replay Saved",
+                        "Flushed rolling replay buffer to disk",
+                    );
+                }
             }
             Err(e) => {
                 self.process.push_system_log(LogLevel::Error, format!("{e:#}"));
@@ -365,8 +980,18 @@ impl StudioView {
                         view.store.current.region_y = y.to_string();
                         view.store.current.region_w = w.to_string();
                         view.store.current.region_h = h.to_string();
+                        let clamped = view
+                            .store
+                            .current
+                            .clamp_max_fps_to_display(&view.probe.displays);
                         view.persist();
-                        view.status_notice = Some(format!("Selected region {x},{y} ({w}x{h})"));
+                        view.sync_preview_target();
+                        view.status_notice = Some(match clamped {
+                            Some(max_hz) => format!(
+                                "Selected region {x},{y} ({w}x{h}); Max FPS capped at {max_hz} Hz"
+                            ),
+                            None => format!("Selected region {x},{y} ({w}x{h})"),
+                        });
                     }
                     Err(e) => {
                         view.status_notice = Some(format!("slurp: {e}"));
@@ -398,36 +1023,127 @@ impl StudioView {
         cx.notify();
     }
 
+    pub fn update_hue_from_mouse_x(&mut self, mouse_x: Pixels) -> bool {
+        let bounds_opt = self.hue_bar_bounds.lock().ok().and_then(|g| *g);
+        let Some(bounds) = bounds_opt else {
+            return false;
+        };
+        let width = f32::from(bounds.size.width);
+        if width <= 1.0 {
+            return false;
+        }
+        let rel = ((f32::from(mouse_x) - f32::from(bounds.origin.x)) / width).clamp(0.0, 0.999);
+        let hue = rel * 360.0;
+        let (r, g, b) = hsl_to_rgb(hue, 0.86, 0.54);
+        let hex = format_hex_rgb(r, g, b);
+        if self.store.appearance.accent_hex != hex {
+            self.store.appearance.accent_hex = hex;
+            return true;
+        }
+        false
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_dragging_hue {
+            if self.update_hue_from_mouse_x(event.position.x) {
+                cx.notify();
+            }
+            return;
+        }
+        let Some(drag) = self.camera_drag else {
+            return;
+        };
+        match drag {
+            CameraDrag::Move {
+                start_mouse,
+                start_pos_x,
+                start_pos_y,
+                stage_w,
+                stage_h,
+            } => {
+                let dx = (f32::from(event.position.x) - f32::from(start_mouse.x)) / stage_w.max(1.0);
+                let dy = (f32::from(event.position.y) - f32::from(start_mouse.y)) / stage_h.max(1.0);
+                self.store.camera.pos_x = start_pos_x + dx;
+                self.store.camera.pos_y = start_pos_y + dy;
+                self.store.camera.clamp_to_stage(stage_w, stage_h);
+                cx.notify();
+            }
+            CameraDrag::Resize {
+                start_mouse,
+                start_width_frac,
+                stage_w,
+                stage_h,
+            } => {
+                let dx = (f32::from(event.position.x) - f32::from(start_mouse.x)) / stage_w.max(1.0);
+                self.store.camera.width_frac = (start_width_frac + dx).clamp(0.12, 0.55);
+                self.store.camera.clamp_to_stage(stage_w, stage_h);
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_mouse_up(&mut self, _event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let mut changed = false;
+        if self.is_dragging_hue {
+            self.is_dragging_hue = false;
+            changed = true;
+        }
+        if self.camera_drag.take().is_some() {
+            changed = true;
+        }
+        if changed {
+            self.persist();
+            cx.notify();
+        }
+    }
+
     fn visible_fields(&self) -> Vec<FieldId> {
         match self.nav {
-            NavSection::Record => vec![FieldId::Filename],
+            NavSection::Record => vec![FieldId::Filename, FieldId::AutoStopMinutes],
             NavSection::Presets => vec![FieldId::NewProfileName],
             NavSection::Console => vec![FieldId::BinaryPath],
             NavSection::Advanced => match self.adv_tab {
-                AdvancedTab::Capture => vec![
-                    FieldId::OutputName,
-                    FieldId::RegionX,
-                    FieldId::RegionY,
-                    FieldId::RegionW,
-                    FieldId::RegionH,
-                ],
-                AdvancedTab::Video => vec![
-                    FieldId::VideoBitrate,
-                    FieldId::MaxFps,
-                    FieldId::EncodeWidth,
-                    FieldId::EncodeHeight,
-                    FieldId::EncodePixfmt,
-                    FieldId::GopSize,
-                    FieldId::DriDevice,
-                    FieldId::FfmpegEncoder,
-                ],
+                AdvancedTab::Appearance => vec![FieldId::AccentHex, FieldId::AutoStopMinutes],
+                AdvancedTab::Capture => match self.store.current.capture_mode {
+                    CaptureMode::Display => vec![FieldId::OutputName],
+                    CaptureMode::Region => vec![
+                        FieldId::RegionX,
+                        FieldId::RegionY,
+                        FieldId::RegionW,
+                        FieldId::RegionH,
+                    ],
+                },
+                AdvancedTab::Video => {
+                    let mut f = vec![
+                        FieldId::VideoBitrate,
+                        FieldId::MaxFps,
+                        FieldId::EncodeWidth,
+                        FieldId::EncodeHeight,
+                        FieldId::EncodePixfmt,
+                        FieldId::GopSize,
+                        FieldId::DriDevice,
+                        FieldId::FfmpegEncoder,
+                    ];
+                    for i in 0..self.store.current.ffmpeg_encoder_options.len() {
+                        f.push(FieldId::EncoderOptKey(i));
+                        f.push(FieldId::EncoderOptVal(i));
+                    }
+                    f
+                }
                 AdvancedTab::Audio => vec![
                     FieldId::AudioBackend,
                     FieldId::AudioBitrate,
                     FieldId::FfmpegAudioEncoder,
                     FieldId::AudioDevice,
                 ],
-                AdvancedTab::Output => vec![FieldId::Filename, FieldId::FfmpegMuxer],
+                AdvancedTab::Output => {
+                    let mut f = vec![FieldId::OutputDir, FieldId::Filename, FieldId::FfmpegMuxer];
+                    for i in 0..self.store.current.ffmpeg_muxer_options.len() {
+                        f.push(FieldId::MuxerOptKey(i));
+                        f.push(FieldId::MuxerOptVal(i));
+                    }
+                    f
+                }
                 AdvancedTab::Replay => vec![FieldId::HistorySeconds],
             },
         }
@@ -476,6 +1192,7 @@ impl StudioView {
             FieldId::AudioBackend => Some(&mut c.audio_backend),
             FieldId::AudioBitrate => Some(&mut c.audio_bitrate_value),
             FieldId::FfmpegAudioEncoder => Some(&mut c.ffmpeg_audio_encoder),
+            FieldId::OutputDir => Some(&mut c.output_dir),
             FieldId::Filename => Some(&mut c.filename),
             FieldId::FfmpegMuxer => Some(&mut c.ffmpeg_muxer),
             FieldId::MuxerOptKey(i) => c.ffmpeg_muxer_options.get_mut(i).map(|kv| &mut kv.key),
@@ -483,61 +1200,183 @@ impl StudioView {
             FieldId::HistorySeconds => Some(&mut c.history_seconds),
             FieldId::BinaryPath => Some(&mut c.binary_path),
             FieldId::NewProfileName => Some(&mut self.new_profile_name),
+            FieldId::AccentHex => Some(&mut self.store.appearance.accent_hex),
+            FieldId::AutoStopMinutes => Some(&mut self.auto_stop_input),
         }
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let ks = &event.keystroke;
+    fn on_field_edited(&mut self, field: FieldId) {
+        if field == FieldId::MaxFps {
+            let mut seen_dot = false;
+            let cleaned: String = self
+                .store
+                .current
+                .max_fps
+                .chars()
+                .filter(|c| {
+                    if c.is_ascii_digit() {
+                        true
+                    } else if *c == '.' && !seen_dot {
+                        seen_dot = true;
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .take(6)
+                .collect();
+            self.store.current.max_fps = cleaned;
+            if let Some(max_hz) = self
+                .store
+                .current
+                .clamp_max_fps_to_display(&self.probe.displays)
+            {
+                self.status_notice =
+                    Some(format!("Max FPS capped at display refresh rate ({max_hz} Hz)"));
+            }
+            self.persist();
+            return;
+        }
+        if field == FieldId::AutoStopMinutes {
+            let digits: String = self
+                .auto_stop_input
+                .chars()
+                .filter(|c| c.is_ascii_digit())
+                .take(4)
+                .collect();
+            let parsed = digits.parse::<u32>().unwrap_or(0).min(1440);
+            self.auto_stop_input = if parsed > 0 {
+                parsed.to_string()
+            } else {
+                String::new()
+            };
+            self.store.appearance.auto_stop_minutes = parsed;
+            self.persist();
+            return;
+        }
+        if field != FieldId::NewProfileName {
+            self.persist();
+        }
+        if matches!(
+            field,
+            FieldId::OutputName
+                | FieldId::RegionX
+                | FieldId::RegionY
+                | FieldId::RegionW
+                | FieldId::RegionH
+        ) {
+            self.sync_preview_target();
+        }
+    }
+
+    fn handle_keystroke(
+        &mut self,
+        ks: &Keystroke,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key_lower = ks.key.to_ascii_lowercase();
         let ctrl = ks.modifiers.control || ks.modifiers.platform;
 
-        if ks.key == "escape" {
+        if key_lower == "escape" {
             self.active_field = None;
-            cx.notify();
-            return;
-        }
-
-        if ks.key == "tab" {
-            self.cycle_field(ks.modifiers.shift);
-            cx.notify();
-            return;
-        }
-
-        if ks.key == "f9" {
-            if self.process.is_running() {
-                self.stop_recording();
-            } else if !self.store.current.has_errors(&self.probe.displays) {
-                self.start_recording();
+            self.camera_drag = None;
+            self.is_dragging_hue = false;
+            self.show_shortcuts = false;
+            self.confirm_delete_clip = None;
+            if self.countdown_remaining.is_some() {
+                self.cancel_countdown();
             }
             cx.notify();
             return;
         }
 
-        if ks.key == "f10" && self.process.state() == RecordingState::BufferingHistory {
+        if key_lower == "tab" {
+            self.cycle_field(ks.modifiers.shift);
+            cx.notify();
+            return;
+        }
+
+        // Start / Stop Recording: F9 OR Ctrl+R (works on every keyboard including Fn-locked laptops)
+        if key_lower == "f9" || (ctrl && key_lower == "r") {
+            self.try_toggle_recording();
+            cx.notify();
+            return;
+        }
+
+        // Save Replay Buffer (SIGUSR1): F10 OR Ctrl+S
+        if (key_lower == "f10" || (ctrl && key_lower == "s"))
+            && self.process.state() == RecordingState::BufferingHistory
+        {
             self.flush_history();
             cx.notify();
             return;
         }
 
-        // Quick section navigation when no text field is active
+        // Quick studio toggles via Ctrl shortcuts (always available)
+        if ctrl && key_lower == "k" {
+            self.toggle_camera_overlay(cx);
+            return;
+        }
+        if ctrl && key_lower == "m" {
+            let next = match self.store.current.audio_mode {
+                AudioCaptureMode::Muted => AudioCaptureMode::Desktop,
+                AudioCaptureMode::Desktop => AudioCaptureMode::Mic,
+                AudioCaptureMode::Mic => AudioCaptureMode::DesktopAndMic,
+                AudioCaptureMode::DesktopAndMic => AudioCaptureMode::Muted,
+            };
+            self.set_audio_mode(next, cx);
+            return;
+        }
+        if ctrl && key_lower == "t" {
+            let next = self.store.appearance.theme.next();
+            self.store.appearance.theme = next;
+            self.persist();
+            self.status_notice = Some(format!("Theme: {}", next.label()));
+            cx.notify();
+            return;
+        }
+
         if self.active_field.is_none() && !ctrl && !ks.modifiers.alt {
-            match ks.key.as_str() {
+            if key_lower == "?" || ks.key_char.as_deref() == Some("?") {
+                self.show_shortcuts = !self.show_shortcuts;
+                cx.notify();
+                return;
+            }
+            match key_lower.as_str() {
                 "1" => {
                     self.nav = NavSection::Record;
+                    self.sync_preview_target();
                     cx.notify();
                     return;
                 }
                 "2" => {
                     self.nav = NavSection::Presets;
+                    self.sync_preview_target();
                     cx.notify();
                     return;
                 }
                 "3" => {
                     self.nav = NavSection::Advanced;
+                    self.sync_preview_target();
                     cx.notify();
                     return;
                 }
                 "4" => {
                     self.nav = NavSection::Console;
+                    self.sync_preview_target();
+                    cx.notify();
+                    return;
+                }
+                "space" if self.nav == NavSection::Record => {
+                    self.preview_enabled = !self.preview_enabled;
+                    if !self.preview_enabled
+                        && let Some(old) = self.preview_image.take()
+                    {
+                        cx.drop_image(old, None);
+                        self.preview_gen = 0;
+                    }
+                    self.sync_preview_target();
                     cx.notify();
                     return;
                 }
@@ -549,7 +1388,7 @@ impl StudioView {
             return;
         };
 
-        if ks.key == "enter" {
+        if key_lower == "enter" {
             if field == FieldId::NewProfileName {
                 self.save_current_as_profile();
             } else {
@@ -559,7 +1398,7 @@ impl StudioView {
             return;
         }
 
-        if ctrl && ks.key == "v" {
+        if ctrl && key_lower == "v" {
             if let Some(item) = cx.read_from_clipboard()
                 && let Some(text) = item.text()
             {
@@ -567,15 +1406,13 @@ impl StudioView {
                 if let Some(buf) = self.field_mut(field) {
                     buf.push_str(&clean);
                 }
-                if field != FieldId::NewProfileName {
-                    self.persist();
-                }
+                self.on_field_edited(field);
                 cx.notify();
             }
             return;
         }
 
-        if ctrl && ks.key == "c" {
+        if ctrl && key_lower == "c" {
             if let Some(buf) = self.field_mut(field) {
                 let text = buf.clone();
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -583,40 +1420,70 @@ impl StudioView {
             return;
         }
 
-        if ctrl && (ks.key == "u" || ks.key == "backspace") {
+        if ctrl && (key_lower == "u" || key_lower == "backspace") {
             if let Some(buf) = self.field_mut(field) {
                 buf.clear();
             }
-            if field != FieldId::NewProfileName {
-                self.persist();
-            }
+            self.on_field_edited(field);
             cx.notify();
             return;
         }
 
-        if ks.key == "backspace" {
+        if key_lower == "backspace" {
             if let Some(buf) = self.field_mut(field) {
                 buf.pop();
             }
-            if field != FieldId::NewProfileName {
-                self.persist();
-            }
+            self.on_field_edited(field);
             cx.notify();
             return;
         }
 
-        if !ctrl
-            && !ks.modifiers.alt
-            && let Some(ch) = &ks.key_char
-        {
-            if let Some(buf) = self.field_mut(field) {
-                buf.push_str(ch);
+        if !ctrl && !ks.modifiers.alt {
+            if let Some(ch) = &ks.key_char {
+                if let Some(buf) = self.field_mut(field) {
+                    buf.push_str(ch);
+                }
+                self.on_field_edited(field);
+                cx.notify();
+            } else if key_lower == "space" {
+                if let Some(buf) = self.field_mut(field) {
+                    buf.push(' ');
+                }
+                self.on_field_edited(field);
+                cx.notify();
             }
-            if field != FieldId::NewProfileName {
-                self.persist();
-            }
-            cx.notify();
         }
+    }
+}
+
+fn compute_preview_target(
+    cfg: &RecorderConfig,
+    preview_enabled: bool,
+    crop_to_area: bool,
+    nav: NavSection,
+    interval_ms: u64,
+) -> PreviewTarget {
+    let crop_region = if cfg.capture_mode == CaptureMode::Region {
+        match (
+            cfg.region_x.trim().parse::<i32>(),
+            cfg.region_y.trim().parse::<i32>(),
+            cfg.region_w.trim().parse::<u32>(),
+            cfg.region_h.trim().parse::<u32>(),
+        ) {
+            (Ok(x), Ok(y), Ok(w), Ok(h)) if w > 0 && h > 0 => Some((x, y, w, h)),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    PreviewTarget {
+        enabled: preview_enabled && nav == NavSection::Record,
+        output_name: cfg.output.trim().to_string(),
+        cap_cursor: cfg.cap_cursor,
+        crop_region,
+        crop_to_area,
+        interval_ms,
     }
 }
 
@@ -627,77 +1494,426 @@ impl Focusable for StudioView {
 }
 
 impl Render for StudioView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let vp = window.viewport_size();
+        self.viewport_w = f32::from(vp.width).max(640.0);
+        self.viewport_h = f32::from(vp.height).max(500.0);
+
         let t = self.theme();
         let issues = self.store.current.validate(&self.probe.displays);
 
-        // Clean Google Material 3 top header bar (pure OLED black floor)
+        let has_notice = self.status_notice.is_some();
         let status_text = self
             .status_notice
             .clone()
             .unwrap_or_else(|| format!("Profile: {}", self.store.active_profile));
 
+        let resolved_dir = self.store.current.resolved_output_dir();
+        let free_bytes = free_disk_bytes(&resolved_dir);
+        let low_disk = free_bytes.is_some_and(|b| b < 2_000_000_000);
+        let free_pill_text = free_bytes.map(|b| format!("{} free", format_bytes(b)));
+
+        let live_state_badge = match self.process.state() {
+            RecordingState::Recording => {
+                Some((t.record_container, t.on_record_container, t.record, "LIVE REC"))
+            }
+            RecordingState::BufferingHistory => {
+                Some((t.amber_container, t.on_amber_container, t.amber, "REPLAY"))
+            }
+            RecordingState::Stopping => {
+                Some((t.amber_container, t.on_amber_container, t.amber, "SAVING"))
+            }
+            RecordingState::Compositing => {
+                Some((t.amber_container, t.on_amber_container, t.amber, "COMPOSITING"))
+            }
+            RecordingState::Idle => None,
+        };
+
+        let shortcuts_open = self.show_shortcuts;
         let top_bar = div()
             .w_full()
-            .px(px(24.0))
-            .pt(px(18.0))
-            .pb(px(10.0))
+            .min_w_0()
+            .px(t.pad(22.0))
+            .pt(t.pad(14.0))
+            .pb(t.pad(8.0))
             .bg(t.bg_oled)
             .flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
+            .gap(t.gap(10.0))
             .child(
                 div()
-                    .text_xl()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(t.on_surface)
-                    .child(self.nav.title()),
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xl()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(t.on_surface)
+                            .child(self.nav.title()),
+                    )
+                    .children(live_state_badge.map(|(bg, fg, dot, label)| {
+                        div()
+                            .px(px(9.0))
+                            .py(px(3.0))
+                            .rounded_full()
+                            .bg(bg)
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(widgets::status_dot(dot))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(fg)
+                                    .child(label),
+                            )
+                    }))
+                    .children(free_pill_text.map(|txt| {
+                        div()
+                            .id("top-free-disk")
+                            .px(px(9.0))
+                            .py(px(3.0))
+                            .rounded(px(8.0))
+                            .bg(if low_disk {
+                                t.amber_container
+                            } else {
+                                t.surface_low
+                            })
+                            .border_1()
+                            .border_color(if low_disk {
+                                t.amber
+                            } else {
+                                t.outline_subtle
+                            })
+                            .tooltip(widgets::tip(
+                                t,
+                                "Available free disk space on your selected recordings folder",
+                            ))
+                            .text_xs()
+                            .font_family(FONT_MONO)
+                            .text_color(if low_disk {
+                                t.on_amber_container
+                            } else {
+                                t.on_surface_muted
+                            })
+                            .child(txt)
+                    })),
             )
             .child(
                 div()
-                    .px(px(12.0))
-                    .py(px(5.0))
-                    .rounded_full()
-                    .bg(t.surface_card)
-                    .border_1()
-                    .border_color(t.outline_subtle)
-                    .text_xs()
-                    .font_family(FONT_MONO)
-                    .text_color(t.on_surface_variant)
-                    .child(status_text),
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id("top-status-pill")
+                            .max_w(px((self.viewport_w * 0.42).clamp(160.0, 440.0)))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .px(px(12.0))
+                            .py(px(5.0))
+                            .rounded(px(10.0))
+                            .bg(t.surface_card)
+                            .border_1()
+                            .border_color(t.outline_subtle)
+                            .hover(move |s| s.bg(t.surface_hover).border_color(t.outline))
+                            .active(|s| s.opacity(0.85))
+                            .cursor_pointer()
+                            .tooltip(widgets::tip(
+                                t,
+                                if has_notice {
+                                    "Click to dismiss status message"
+                                } else {
+                                    "Active profile (click to open Presets & Profiles)"
+                                },
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if has_notice {
+                                    this.status_notice = None;
+                                } else {
+                                    this.nav = NavSection::Presets;
+                                    this.active_field = None;
+                                    this.sync_preview_target();
+                                }
+                                cx.notify();
+                            }))
+                            .text_xs()
+                            .font_family(FONT_MONO)
+                            .text_color(if has_notice {
+                                t.on_surface
+                            } else {
+                                t.on_surface_variant
+                            })
+                            .child(status_text),
+                    )
+                    .child(
+                        div()
+                            .id("top-shortcuts-btn")
+                            .flex_shrink_0()
+                            .h(px(28.0))
+                            .px(px(10.0))
+                            .rounded(px(10.0))
+                            .bg(if self.show_shortcuts {
+                                t.primary_container
+                            } else {
+                                t.surface_card
+                            })
+                            .border_1()
+                            .border_color(if self.show_shortcuts {
+                                t.primary
+                            } else {
+                                t.outline_subtle
+                            })
+                            .hover(move |s| {
+                                s.bg(if shortcuts_open {
+                                    t.primary_container_hover
+                                } else {
+                                    t.surface_hover
+                                })
+                                .border_color(t.outline)
+                            })
+                            .active(|s| s.opacity(0.85))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .font_family(FONT_MONO)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(if self.show_shortcuts {
+                                t.on_primary_container
+                            } else {
+                                t.on_surface_variant
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_shortcuts = !this.show_shortcuts;
+                                cx.notify();
+                            }))
+                            .tooltip(widgets::tip(t, "Show or hide keyboard shortcuts (?)"))
+                            .child("? Keys"),
+                    ),
             );
 
-        // Scrollable main content canvas
         let mut content = div()
             .id("oled-main-scroll")
             .flex_1()
             .w_full()
+            .min_w_0()
             .overflow_y_scroll()
-            .px(px(24.0))
-            .pb(px(16.0))
+            .px(t.pad(22.0))
+            .pb(t.pad(14.0))
             .flex()
             .flex_col()
-            .gap(px(14.0));
+            .gap(t.gap(14.0));
+
+        if self.show_shortcuts {
+            let pairs = [
+                ("F9 / Ctrl+R", "Start or Stop Recording"),
+                ("F10 / Ctrl+S", "Save Replay Buffer (SIGUSR1)"),
+                ("Space", "Pause / Resume Live Preview"),
+                ("Ctrl+K", "Toggle Camera Overlay"),
+                ("Ctrl+M", "Cycle Audio Mode"),
+                ("Ctrl+T", "Cycle Theme"),
+                ("1 - 4", "Switch Views"),
+                ("Tab / Esc", "Next Field / Cancel"),
+            ];
+            let mut pills = div().flex().flex_wrap().gap(px(8.0));
+            for (k, desc) in pairs {
+                pills = pills.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .rounded(px(10.0))
+                        .bg(t.surface_low)
+                        .border_1()
+                        .border_color(t.outline_subtle)
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(6.0))
+                                .bg(t.primary_container)
+                                .text_xs()
+                                .font_family(FONT_MONO)
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(t.on_primary_container)
+                                .child(k),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(t.on_surface_variant)
+                                .child(desc),
+                        ),
+                );
+            }
+            content = content.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .p(t.pad(14.0))
+                    .rounded(px(16.0))
+                    .bg(t.surface_card)
+                    .border_1()
+                    .border_color(t.primary)
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.on_surface)
+                                    .child("Keyboard Shortcuts"),
+                            )
+                            .child(
+                                div()
+                                    .id("close-shortcuts")
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_shortcuts = false;
+                                        cx.notify();
+                                    }))
+                                    .child(Icon::Close.render(16.0, t.on_surface_variant)),
+                            ),
+                    )
+                    .child(pills),
+            );
+        }
+
+        if let Some(clip) = &self.last_saved_clip {
+            let play_path = clip.full_path.clone();
+            let folder_path = PathBuf::from(&clip.full_path)
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| ".".into());
+            let copy_path = clip.full_path.clone();
+
+            content = content.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .px(t.pad(14.0))
+                    .py(t.pad(10.0))
+                    .bg(t.green_container)
+                    .rounded(px(14.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(180.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(Icon::Check.render(t.icon(18.0), t.on_green_container))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .text_color(t.on_green_container)
+                                    .child(format!(
+                                        "Saved {} ({})",
+                                        clip.display_name, clip.size_label
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                widgets::m3_button(t, "saved-play", "Play Video", Some(Icon::Videocam), true)
+                                    .on_click(cx.listener(move |_, _, _, _| {
+                                        open_with_xdg(&play_path);
+                                    })),
+                            )
+                            .child(
+                                widgets::m3_button(t, "saved-folder", "Open Folder", Some(Icon::Folder), false)
+                                    .on_click(cx.listener(move |_, _, _, _| {
+                                        open_with_xdg(&folder_path);
+                                    })),
+                            )
+                            .child(
+                                widgets::m3_button(t, "saved-copy", "Copy Path", Some(Icon::Copy), false)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(copy_path.clone()));
+                                        this.status_notice = Some("Copied recording path".into());
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("saved-dismiss")
+                                    .flex_shrink_0()
+                                    .w(px(30.0))
+                                    .h(px(30.0))
+                                    .rounded_full()
+                                    .hover(move |s| s.bg(t.surface_hover))
+                                    .active(|s| s.opacity(0.85))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.last_saved_clip = None;
+                                        cx.notify();
+                                    }))
+                                    .child(Icon::Close.render(16.0, t.on_green_container)),
+                            ),
+                    ),
+            );
+        }
 
         if let Some(err_msg) = &self.runtime_error {
             content = content.child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
-                    .items_center()
+                    .flex_wrap()
+                    .items_start()
                     .justify_between()
                     .gap(px(12.0))
-                    .px(px(14.0))
-                    .py(px(10.0))
+                    .px(t.pad(14.0))
+                    .py(t.pad(10.0))
                     .bg(t.record_container)
                     .rounded(px(12.0))
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(200.0))
                             .flex()
-                            .items_center()
+                            .items_start()
                             .gap(px(10.0))
                             .child(
                                 div()
+                                    .flex_shrink_0()
+                                    .pt(px(1.0))
                                     .text_xs()
                                     .font_family(FONT_MONO)
                                     .font_weight(gpui::FontWeight::BOLD)
@@ -706,6 +1922,8 @@ impl Render for StudioView {
                             )
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .text_xs()
                                     .font_family(FONT_MONO)
                                     .text_color(t.on_record_container)
@@ -714,23 +1932,33 @@ impl Render for StudioView {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .gap(px(6.0))
                             .child(
-                                widgets::m3_button(t, "err-open-console", "View Console", None, false)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.nav = NavSection::Console;
-                                        cx.notify();
-                                    })),
+                                widgets::m3_button(
+                                    t,
+                                    "err-open-console",
+                                    "View Console",
+                                    None,
+                                    false,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.nav = NavSection::Console;
+                                    this.sync_preview_target();
+                                    cx.notify();
+                                })),
                             )
                             .child(
                                 div()
                                     .id("err-dismiss")
+                                    .flex_shrink_0()
                                     .w(px(30.0))
                                     .h(px(30.0))
                                     .rounded_full()
                                     .hover(move |s| s.bg(t.surface_hover))
+                                    .active(|s| s.opacity(0.85))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
@@ -749,22 +1977,28 @@ impl Render for StudioView {
             if issue.field == "ffmpeg_muxer" {
                 content = content.child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .flex()
-                        .items_center()
+                        .flex_wrap()
+                        .items_start()
                         .justify_between()
                         .gap(px(12.0))
-                        .px(px(14.0))
-                        .py(px(10.0))
+                        .px(t.pad(14.0))
+                        .py(t.pad(10.0))
                         .bg(t.record_container)
                         .rounded(px(12.0))
                         .child(
                             div()
                                 .flex_1()
+                                .min_w(px(200.0))
                                 .flex()
-                                .items_center()
+                                .items_start()
                                 .gap(px(10.0))
                                 .child(
                                     div()
+                                        .flex_shrink_0()
+                                        .pt(px(1.0))
                                         .text_xs()
                                         .font_family(FONT_MONO)
                                         .font_weight(gpui::FontWeight::BOLD)
@@ -773,20 +2007,87 @@ impl Render for StudioView {
                                 )
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .text_xs()
                                         .text_color(t.on_record_container)
                                         .child(issue.message.clone()),
                                 ),
                         )
                         .child(
-                            widgets::m3_button(t, "fix-clear-v4l2", "Reset Muxer to Auto", None, true)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.current.ffmpeg_muxer.clear();
-                                    this.store.active_profile = "Default".into();
+                            widgets::m3_button(
+                                t,
+                                "fix-clear-v4l2",
+                                "Reset Muxer to Auto",
+                                None,
+                                true,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store.current.ffmpeg_muxer.clear();
+                                this.store.active_profile = "Default".into();
+                                this.persist();
+                                this.status_notice = Some("Reset muxer to Auto".into());
+                                cx.notify();
+                            })),
+                        ),
+                );
+            } else if issue.field == "max_fps" {
+                let max_hz_opt = self.store.current.active_display_max_hz(&self.probe.displays);
+                let btn_label = match max_hz_opt {
+                    Some(hz) => format!("Use Display Max ({hz} Hz)"),
+                    None => "Reset to Max Hz".into(),
+                };
+                content = content.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_wrap()
+                        .items_start()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .px(t.pad(14.0))
+                        .py(t.pad(10.0))
+                        .bg(t.record_container)
+                        .rounded(px(12.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(200.0))
+                                .flex()
+                                .items_start()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .pt(px(1.0))
+                                        .text_xs()
+                                        .font_family(FONT_MONO)
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(t.on_record_container)
+                                        .child("ERROR"),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(t.on_record_container)
+                                        .child(issue.message.clone()),
+                                ),
+                        )
+                        .child(
+                            widgets::m3_button(t, "fix-max-fps", btn_label, None, true).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.store.current.max_fps.clear();
                                     this.persist();
-                                    this.status_notice = Some("Reset muxer to Auto".into());
+                                    this.status_notice = Some(match max_hz_opt {
+                                        Some(hz) => format!("Capture set to native display max ({hz} Hz)"),
+                                        None => "Capture set to native display max Hz".into(),
+                                    });
                                     cx.notify();
-                                })),
+                                }),
+                            ),
                         ),
                 );
             } else {
@@ -798,80 +2099,128 @@ impl Render for StudioView {
             }
         }
 
+        let view_anim_key = match self.nav {
+            NavSection::Advanced => (self.nav as usize) * 10 + (self.adv_tab as usize),
+            other => other as usize,
+        };
+
+        let mut view_body = div().w_full().min_w_0().flex().flex_col().gap(t.gap(14.0));
         match self.nav {
             NavSection::Record => {
-                content = content.child(home::render_home_view(self, cx));
+                view_body = view_body.child(home::render_home_view(self, cx));
             }
             NavSection::Presets => {
-                content = content.child(presets::render_presets_view(self, cx));
+                view_body = view_body.child(presets::render_presets_view(self, cx));
             }
             NavSection::Advanced => {
-                let mut tab_bar = div().flex().items_center().gap(px(8.0)).pb(px(4.0));
+                let mut tab_bar = div()
+                    .w_full()
+                    .min_w_0()
+                    .p(px(5.0))
+                    .rounded(px(14.0))
+                    .bg(t.surface_low)
+                    .border_1()
+                    .border_color(t.outline_subtle)
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.0));
                 for &tab in AdvancedTab::ALL {
                     let selected = self.adv_tab == tab;
+                    let hover_bg = if selected {
+                        t.primary_container_hover
+                    } else {
+                        t.surface_hover
+                    };
                     tab_bar = tab_bar.child(
                         div()
                             .id(("adv-subtab", tab as usize))
-                            .h(px(34.0))
-                            .px(px(14.0))
-                            .rounded_full()
+                            .flex_shrink_0()
+                            .h(t.s(32.0))
+                            .px(t.s(12.0))
+                            .rounded(px(10.0))
                             .bg(if selected {
                                 t.primary_container
                             } else {
-                                t.surface_card
+                                t.surface_low
                             })
-                            .border_1()
-                            .border_color(if selected {
-                                t.primary_container
-                            } else {
-                                t.outline_subtle
-                            })
-                            .hover(move |s| s.bg(t.surface_hover))
+                            .hover(move |s| s.bg(hover_bg))
+                            .active(|s| s.opacity(0.85))
                             .cursor_pointer()
                             .flex()
                             .items_center()
+                            .gap(px(6.0))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.adv_tab = tab;
                                 this.active_field = None;
                                 cx.notify();
                             }))
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(if selected {
-                                t.on_primary_container
-                            } else {
-                                t.on_surface
-                            })
-                            .child(tab.label()),
+                            .child(tab.icon().render(
+                                t.icon(15.0),
+                                if selected {
+                                    t.on_primary_container
+                                } else {
+                                    t.on_surface_variant
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .whitespace_nowrap()
+                                    .text_xs()
+                                    .font_weight(if selected {
+                                        gpui::FontWeight::SEMIBOLD
+                                    } else {
+                                        gpui::FontWeight::MEDIUM
+                                    })
+                                    .text_color(if selected {
+                                        t.on_primary_container
+                                    } else {
+                                        t.on_surface_variant
+                                    })
+                                    .child(tab.label()),
+                            ),
                     );
                 }
 
                 content = content.child(tab_bar);
                 match self.adv_tab {
+                    AdvancedTab::Appearance => {
+                        view_body =
+                            view_body.child(tabs::appearance::render_appearance_tab(self, cx));
+                    }
                     AdvancedTab::Capture => {
-                        content = content.child(tabs::capture::render_capture_tab(self, cx));
+                        view_body = view_body.child(tabs::capture::render_capture_tab(self, cx));
                     }
                     AdvancedTab::Video => {
-                        content = content.child(tabs::video::render_video_tab(self, cx));
+                        view_body = view_body.child(tabs::video::render_video_tab(self, cx));
                     }
                     AdvancedTab::Audio => {
-                        content = content.child(tabs::audio::render_audio_tab(self, cx));
+                        view_body = view_body.child(tabs::audio::render_audio_tab(self, cx));
                     }
                     AdvancedTab::Output => {
-                        content = content.child(tabs::output::render_output_tab(self, cx));
+                        view_body = view_body.child(tabs::output::render_output_tab(self, cx));
                     }
                     AdvancedTab::Replay => {
-                        content = content.child(tabs::replay::render_replay_tab(self, cx));
+                        view_body = view_body.child(tabs::replay::render_replay_tab(self, cx));
                     }
                 }
             }
             NavSection::Console => {
-                content = content.child(tabs::logs::render_logs_tab(self, cx));
+                view_body = view_body.child(tabs::logs::render_logs_tab(self, cx));
             }
         }
 
+        let animated_view = view_body.with_animation(
+            ("view-enter", view_anim_key),
+            Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+            |el, delta| el.opacity(0.2 + 0.8 * delta).mt(px(8.0 * (1.0 - delta))),
+        );
+
+        content = content.child(animated_view);
+
         let main_col = div()
             .flex_1()
+            .min_w_0()
             .h_full()
             .bg(t.bg_oled)
             .flex()
@@ -883,7 +2232,18 @@ impl Render for StudioView {
 
         div()
             .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    if this.active_field.is_some() {
+                        this.active_field = None;
+                        cx.notify();
+                    }
+                }),
+            )
             .size_full()
             .flex()
             .bg(t.bg_oled)

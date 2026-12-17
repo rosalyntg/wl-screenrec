@@ -1,6 +1,7 @@
 use gpui::{
-    AnyElement, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Rgba, Styled, div,
-    px,
+    AnyElement, AnyView, AnimationExt as _, App, AppContext as _, Context, Div, ElementId,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Rgba, SpringAnimation,
+    SpringConfig, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::{
@@ -8,11 +9,16 @@ use crate::{
     theme::{FONT_MONO, OledM3},
 };
 
-/// Material 3 OLED tonal card surface (20px radius, zero nested boxes).
+/// Spring physics tuned for crisp Material 3 Expressive motion (snappy, zero wobble).
+pub fn m3_spring() -> SpringConfig {
+    SpringConfig::new(360.0, 30.0, 1.0)
+}
+
+/// Material 3 tonal card surface scaled cleanly to UI Scale and Density.
 pub fn m3_card(t: OledM3, title: &'static str, subtitle: Option<&str>, icon: Option<Icon>) -> Div {
-    let mut left = div().flex().items_center().gap(px(10.0));
+    let mut left = div().flex().items_center().gap(t.gap(10.0)).min_w_0();
     if let Some(ic) = icon {
-        left = left.child(ic.render(18.0, t.primary));
+        left = left.child(ic.render(t.icon(18.0), t.primary));
     }
     left = left.child(
         div()
@@ -23,17 +29,22 @@ pub fn m3_card(t: OledM3, title: &'static str, subtitle: Option<&str>, icon: Opt
     );
 
     let mut header = div()
+        .w_full()
+        .min_w_0()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
-        .px(px(18.0))
-        .pt(px(16.0))
-        .pb(px(12.0))
+        .gap(t.gap(8.0))
+        .px(t.pad(18.0))
+        .pt(t.pad(15.0))
+        .pb(t.pad(11.0))
         .child(left);
 
     if let Some(sub) = subtitle {
         header = header.child(
             div()
+                .min_w_0()
                 .text_xs()
                 .font_family(FONT_MONO)
                 .text_color(t.on_surface_muted)
@@ -42,6 +53,8 @@ pub fn m3_card(t: OledM3, title: &'static str, subtitle: Option<&str>, icon: Opt
     }
 
     div()
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_col()
         .bg(t.surface_card)
@@ -52,7 +65,7 @@ pub fn m3_card(t: OledM3, title: &'static str, subtitle: Option<&str>, icon: Opt
         .child(header)
 }
 
-/// Clean two-column Material 3 settings row inside a card.
+/// Responsive two-column Material 3 settings row that wraps cleanly on narrow windows.
 pub fn setting_row(
     t: OledM3,
     label: impl Into<String>,
@@ -60,20 +73,24 @@ pub fn setting_row(
     control: impl IntoElement,
 ) -> Div {
     div()
+        .w_full()
+        .min_w_0()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(px(16.0))
-        .px(px(18.0))
-        .py(px(11.0))
+        .gap(t.gap(12.0))
+        .px(t.pad(18.0))
+        .py(t.pad(11.0))
         .border_t_1()
         .border_color(t.outline_subtle)
         .child(
             div()
+                .flex_1()
+                .min_w(t.s(160.0))
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
-                .min_w(px(195.0))
                 .child(
                     div()
                         .text_sm()
@@ -88,25 +105,46 @@ pub fn setting_row(
                         .child(hint.into()),
                 ),
         )
-        .child(div().flex().items_center().gap(px(8.0)).child(control))
+        .child(
+            div()
+                .min_w_0()
+                .max_w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(t.gap(8.0))
+                .child(control),
+        )
 }
 
-/// Material 3 Switch with check icon inside thumb when On and explicit On/Off text.
+/// Material 3 Switch with smooth spring-animated thumb travel and explicit On/Off text.
 pub fn m3_switch(
     t: OledM3,
     id: impl Into<ElementId>,
     checked: bool,
     disabled: bool,
 ) -> gpui::Stateful<Div> {
-    let (track_bg, track_border, thumb_bg, thumb_size) = if disabled {
-        (t.surface_high, t.outline_subtle, t.on_surface_muted, 14.0)
+    let elem_id: ElementId = id.into();
+    let spring_id = elem_id.clone();
+
+    let (track_bg, track_border, thumb_bg, thumb_size, target_x) = if disabled {
+        (
+            t.surface_high,
+            t.outline_subtle,
+            t.on_surface_muted,
+            14.0,
+            if checked { px(26.0) } else { px(6.0) },
+        )
     } else if checked {
-        (t.primary, t.primary, t.on_primary, 20.0)
+        (t.primary, t.primary, t.on_primary, 20.0, px(23.0))
     } else {
-        (t.surface_high, t.outline, t.outline, 14.0)
+        (t.surface_high, t.outline, t.outline, 14.0, px(6.0))
     };
 
+    let thumb_top = (26.0 - thumb_size) * 0.5;
     let mut thumb = div()
+        .absolute()
+        .top(px(thumb_top))
         .w(px(thumb_size))
         .h(px(thumb_size))
         .rounded_full()
@@ -119,26 +157,31 @@ pub fn m3_switch(
         thumb = thumb.child(Icon::Check.render(12.0, t.primary));
     }
 
+    let animated_thumb = thumb.with_spring(
+        (spring_id, "thumb"),
+        SpringAnimation::new(m3_spring())
+            .to(target_x)
+            .with_epsilon(0.2),
+        |el, left| el.left(left),
+    );
+
     div()
-        .id(id)
+        .id(elem_id)
+        .flex_shrink_0()
         .flex()
         .items_center()
         .gap(px(10.0))
         .when(!disabled, |d| d.cursor_pointer())
         .child(
             div()
+                .relative()
                 .w(px(48.0))
                 .h(px(28.0))
-                .px(px(4.0))
-                .flex()
-                .items_center()
-                .justify_start()
-                .when(checked, |d| d.justify_end())
                 .bg(track_bg)
                 .border_1()
                 .border_color(track_border)
                 .rounded_full()
-                .child(thumb),
+                .child(animated_thumb),
         )
         .child(
             div()
@@ -155,7 +198,7 @@ pub fn m3_switch(
         )
 }
 
-/// Material 3 Tonal / Outlined / Filled action button with optional Material Symbol icon.
+/// Material 3 Tonal / Filled action button with theme-aware hover and tactile press states.
 pub fn m3_button(
     t: OledM3,
     id: impl Into<ElementId>,
@@ -163,39 +206,47 @@ pub fn m3_button(
     icon: Option<Icon>,
     filled: bool,
 ) -> gpui::Stateful<Div> {
-    let (bg, border, fg, hover_bg) = if filled {
-        (t.primary, t.primary, t.on_primary, t.primary_container)
+    let (bg, border, fg, hover_bg, active_bg) = if filled {
+        (
+            t.primary,
+            t.primary,
+            t.on_primary,
+            t.primary_hover,
+            t.primary_active,
+        )
     } else {
-        (t.surface_high, t.outline_subtle, t.on_surface, t.surface_hover)
+        (
+            t.surface_high,
+            t.outline_subtle,
+            t.on_surface,
+            t.surface_hover,
+            t.surface_low,
+        )
     };
 
     let mut btn = div()
         .id(id)
-        .h(px(36.0))
-        .px(px(14.0))
-        .rounded(px(18.0))
+        .flex_shrink_0()
+        .h(t.s(34.0))
+        .px(t.s(13.0))
+        .rounded_full()
         .border_1()
         .border_color(border)
         .bg(bg)
-        .hover(move |s| {
-            let s = s.bg(hover_bg);
-            if filled {
-                s.text_color(t.on_primary_container)
-            } else {
-                s
-            }
-        })
+        .hover(move |s| s.bg(hover_bg))
+        .active(move |s| s.bg(active_bg).opacity(0.90))
         .cursor_pointer()
         .flex()
         .items_center()
-        .gap(px(8.0));
+        .gap(t.gap(7.0));
 
     if let Some(ic) = icon {
-        btn = btn.child(ic.render(16.0, fg));
+        btn = btn.child(ic.render(t.icon(16.0), fg));
     }
 
     btn.child(
         div()
+            .whitespace_nowrap()
             .text_xs()
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(fg)
@@ -203,53 +254,68 @@ pub fn m3_button(
     )
 }
 
-/// Material 3 Filter Chip (8px corners, distinct from stadium primary CTAs).
+/// Material 3 Filter Chip (8px corners, calm outline at rest, accent-preserving hover & active press states).
 pub fn m3_chip(
     t: OledM3,
     id: impl Into<ElementId>,
     label: impl Into<String>,
     selected: bool,
 ) -> gpui::Stateful<Div> {
+    let hover_bg = if selected {
+        t.primary_container_hover
+    } else {
+        t.surface_hover
+    };
+    let hover_border = if selected { t.primary } else { t.outline };
+    let active_bg = if selected {
+        t.primary_container
+    } else {
+        t.surface_high
+    };
+
     let mut chip = div()
         .id(id)
-        .h(px(30.0))
-        .px(px(11.0))
+        .flex_shrink_0()
+        .h(t.s(30.0))
+        .px(t.s(11.0))
         .rounded(px(8.0))
         .border_1()
         .border_color(if selected {
             t.primary_container
         } else {
-            t.outline
+            t.outline_subtle
         })
         .bg(if selected {
             t.primary_container
         } else {
             t.surface_low
         })
-        .hover(move |s| s.bg(t.surface_hover))
+        .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+        .active(move |s| s.bg(active_bg).opacity(0.88))
         .cursor_pointer()
         .flex()
         .items_center()
         .gap(px(5.0));
 
     if selected {
-        chip = chip.child(Icon::Check.render(13.0, t.on_primary_container));
+        chip = chip.child(Icon::Check.render(t.icon(13.0), t.on_primary_container));
     }
 
     chip.child(
         div()
+            .whitespace_nowrap()
             .text_xs()
             .font_family(FONT_MONO)
             .text_color(if selected {
                 t.on_primary_container
             } else {
-                t.on_surface
+                t.on_surface_variant
             })
             .child(label.into()),
     )
 }
 
-/// Material 3 Outlined Text Field with high-contrast 2px primary focus ring.
+/// Material 3 Outlined Text Field with 2px primary focus ring, accent caret, and zero text jitter on focus.
 pub fn m3_input(
     t: OledM3,
     id: impl Into<ElementId>,
@@ -258,40 +324,53 @@ pub fn m3_input(
     focused: bool,
     width: f32,
 ) -> gpui::Stateful<Div> {
-    let display_text = if value.is_empty() && !focused {
-        placeholder.to_string()
-    } else if focused {
-        format!("{value}|")
-    } else {
-        value.to_string()
-    };
-
-    let text_color = if value.is_empty() && !focused {
+    let is_placeholder = value.is_empty() && !focused;
+    let text_color = if is_placeholder {
         t.on_surface_muted
     } else {
         t.on_surface
     };
 
-    let base = div()
+    let mut base = div()
         .id(id)
-        .w(px(width))
-        .h(px(34.0))
-        .px(px(12.0))
+        .w(t.s(width))
+        .max_w_full()
+        .h(t.s(34.0))
+        .px(if focused { t.s(11.0) } else { t.s(12.0) })
         .flex()
         .items_center()
-        .bg(t.bg_oled)
+        .bg(if focused && !t.is_light {
+            t.bg_oled
+        } else {
+            t.surface_low
+        })
         .rounded(px(10.0))
         .cursor_text()
         .overflow_hidden()
+        .whitespace_nowrap()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
         .text_xs()
         .font_family(FONT_MONO)
-        .text_color(text_color)
-        .child(display_text);
+        .text_color(text_color);
+
+    if is_placeholder {
+        base = base.child(placeholder.to_string());
+    } else if focused {
+        base = base
+            .child(value.to_string())
+            .child(div().w(px(1.5)).h(t.s(14.0)).ml(px(1.0)).bg(t.primary));
+    } else {
+        base = base.child(value.to_string());
+    }
 
     if focused {
         base.border_2().border_color(t.primary)
     } else {
-        base.border_1().border_color(t.outline)
+        base.border_1()
+            .border_color(t.outline_subtle)
+            .hover(move |s| s.border_color(t.outline))
     }
 }
 
@@ -304,28 +383,44 @@ pub fn callout_strip(t: OledM3, is_error: bool, message: impl Into<String>) -> A
     };
 
     div()
+        .w_full()
+        .min_w_0()
         .flex()
-        .items_center()
+        .items_start()
         .gap(px(10.0))
-        .px(px(14.0))
-        .py(px(10.0))
+        .px(t.pad(14.0))
+        .py(t.pad(10.0))
         .bg(bg)
         .rounded(px(12.0))
         .child(
             div()
+                .flex_shrink_0()
+                .pt(px(1.0))
                 .text_xs()
                 .font_family(FONT_MONO)
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(fg)
                 .child(tag),
         )
-        .child(div().text_xs().text_color(fg).child(message.into()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_xs()
+                .text_color(fg)
+                .child(message.into()),
+        )
         .into_any_element()
 }
 
 /// Live-state indicator dot (rendered strictly when recording or buffering).
 pub fn status_dot(color: Rgba) -> Div {
-    div().w(px(8.0)).h(px(8.0)).rounded_full().bg(color)
+    div()
+        .flex_shrink_0()
+        .w(px(8.0))
+        .h(px(8.0))
+        .rounded_full()
+        .bg(color)
 }
 
 pub trait WhenExt: Sized {
@@ -335,3 +430,49 @@ pub trait WhenExt: Sized {
 }
 
 impl<T> WhenExt for T {}
+
+struct M3Tooltip {
+    text: String,
+    t: OledM3,
+}
+
+impl Render for M3Tooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(300.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(8.0))
+            .bg(if self.t.is_light {
+                gpui::rgb(0x1f2229)
+            } else {
+                self.t.surface_high
+            })
+            .border_1()
+            .border_color(if self.t.is_light {
+                gpui::rgb(0x323742)
+            } else {
+                self.t.outline
+            })
+            .shadow_md()
+            .text_xs()
+            .text_color(if self.t.is_light {
+                gpui::rgb(0xf6f7fa)
+            } else {
+                self.t.on_surface
+            })
+            .child(self.text.clone())
+    }
+}
+
+/// Builds a crisp Material Design 3 hover tooltip view for any stateful GPUI element.
+pub fn tip(
+    t: OledM3,
+    text: impl Into<String>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |_, cx| {
+        let text = text.clone();
+        cx.new(move |_| M3Tooltip { text, t }).into()
+    }
+}

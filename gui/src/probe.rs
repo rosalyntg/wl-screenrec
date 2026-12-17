@@ -1,6 +1,8 @@
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    ffi::CString,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -59,14 +61,36 @@ pub struct AudioSourceInfo {
     pub is_monitor: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveAudioApp {
+    pub app_name: String,
+    pub binary: String,
+    pub media_name: String,
+    pub node_name: String,
+    pub sink_input_ids: Vec<String>,
+    pub original_sink: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CameraDeviceInfo {
+    pub path: String,
+    pub name: String,
+    pub driver: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SystemProbe {
     pub displays: Vec<DisplayInfo>,
     pub display_error: Option<String>,
     pub audio_sources: Vec<AudioSourceInfo>,
+    pub active_audio_apps: Vec<ActiveAudioApp>,
     pub dri_devices: Vec<String>,
+    /// True v4l2loopback / video-output nodes usable with `--ffmpeg-muxer v4l2`.
     pub video_devices: Vec<String>,
+    /// True V4L2 video-capture webcams usable for the OBS-style Camera Overlay.
+    pub camera_devices: Vec<CameraDeviceInfo>,
     pub has_slurp: bool,
+    pub has_ffmpeg: bool,
     pub resolved_binary: Option<PathBuf>,
 }
 
@@ -77,20 +101,63 @@ impl SystemProbe {
             Err(e) => (Vec::new(), Some(e.to_string())),
         };
         let audio_sources = probe_pactl_sources();
+        let active_audio_apps = probe_active_audio_apps();
         let dri_devices = probe_dri_devices();
-        let video_devices = probe_video_devices();
+        let (camera_devices, video_devices) = probe_v4l2_devices();
         let has_slurp = which_exists("slurp");
+        let has_ffmpeg = which_exists("ffmpeg");
         let resolved_binary = resolve_wl_screenrec_binary(custom_binary);
 
         Self {
             displays,
             display_error,
             audio_sources,
+            active_audio_apps,
             dri_devices,
             video_devices,
+            camera_devices,
             has_slurp,
+            has_ffmpeg,
             resolved_binary,
         }
+    }
+}
+
+/// Resolves the user's XDG Videos directory dynamically (never hardcoded),
+/// falling back cleanly to `$HOME` or `.` if unavailable.
+pub fn default_recordings_dir() -> PathBuf {
+    dirs::video_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Formats a path with a friendly `~` prefix when inside the current user's home directory.
+pub fn abbreviate_home(path: &Path) -> String {
+    if let Some(home) = dirs::home_dir()
+        && let Ok(rel) = path.strip_prefix(&home)
+    {
+        if rel.as_os_str().is_empty() {
+            return "~".into();
+        }
+        return format!("~/{}", rel.display());
+    }
+    path.display().to_string()
+}
+
+/// Queries available free disk space in bytes on the filesystem containing `dir`
+/// (walking up to the nearest existing ancestor if `dir` hasn't been created yet).
+pub fn free_disk_bytes(dir: &Path) -> Option<u64> {
+    let mut probe_dir = dir;
+    while !probe_dir.exists() {
+        probe_dir = probe_dir.parent()?;
+    }
+    let c_path = CString::new(probe_dir.as_os_str().as_bytes()).ok()?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    let ret = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
+    if ret == 0 {
+        Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+    } else {
+        None
     }
 }
 
@@ -173,18 +240,221 @@ fn probe_dri_devices() -> Vec<String> {
     devices
 }
 
-fn probe_video_devices() -> Vec<String> {
-    let mut devices = Vec::new();
+#[repr(C)]
+struct V4l2Capability {
+    driver: [u8; 16],
+    card: [u8; 32],
+    bus_info: [u8; 32],
+    version: u32,
+    capabilities: u32,
+    device_caps: u32,
+    reserved: [u32; 3],
+}
+
+const VIDIOC_QUERYCAP: libc::c_ulong = 0x8068_5600;
+const V4L2_CAP_VIDEO_CAPTURE: u32 = 0x0000_0001;
+const V4L2_CAP_VIDEO_OUTPUT: u32 = 0x0000_0002;
+const V4L2_CAP_DEVICE_CAPS: u32 = 0x8000_0000;
+
+fn c_bytes_to_string(buf: &[u8]) -> String {
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..end]).trim().to_string()
+}
+
+fn clean_camera_card_name(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return fallback.to_string();
+    }
+    // USB UVC devices often repeat their name after ": " (e.g. "HP TrueVision HD Camera: HP Tru")
+    if let Some((left, right)) = trimmed.split_once(": ") {
+        let l = left.trim();
+        let r = right.trim();
+        if !l.is_empty() && !r.is_empty() && l.starts_with(r) {
+            return l.to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn probe_v4l2_devices() -> (Vec<CameraDeviceInfo>, Vec<String>) {
+    use std::os::fd::AsRawFd;
+
+    let mut raw_paths = Vec::new();
     if let Ok(entries) = std::fs::read_dir("/dev") {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with("video") {
-                devices.push(format!("/dev/{name}"));
+            if let Some(num_str) = name.strip_prefix("video")
+                && let Ok(num) = num_str.parse::<u32>()
+            {
+                raw_paths.push((num, format!("/dev/{name}")));
             }
         }
     }
-    devices.sort();
-    devices
+    raw_paths.sort_by_key(|(num, _)| *num);
+
+    let mut cameras = Vec::new();
+    let mut loopback_outputs = Vec::new();
+
+    for (_, path) in raw_paths {
+        let Ok(file) = std::fs::OpenOptions::new().read(true).open(&path) else {
+            continue;
+        };
+        let mut cap = V4l2Capability {
+            driver: [0; 16],
+            card: [0; 32],
+            bus_info: [0; 32],
+            version: 0,
+            capabilities: 0,
+            device_caps: 0,
+            reserved: [0; 3],
+        };
+        let ret = unsafe { libc::ioctl(file.as_raw_fd(), VIDIOC_QUERYCAP as _, &mut cap) };
+        if ret != 0 {
+            continue;
+        }
+
+        let driver = c_bytes_to_string(&cap.driver);
+        let card = c_bytes_to_string(&cap.card);
+        let eff_caps = if cap.capabilities & V4L2_CAP_DEVICE_CAPS != 0 {
+            cap.device_caps
+        } else {
+            cap.capabilities
+        };
+
+        let is_output = (eff_caps & V4L2_CAP_VIDEO_OUTPUT) != 0
+            || driver.to_ascii_lowercase().contains("loopback");
+        let is_capture = (eff_caps & V4L2_CAP_VIDEO_CAPTURE) != 0;
+
+        if is_output {
+            loopback_outputs.push(path);
+        } else if is_capture {
+            let name = clean_camera_card_name(&card, &path);
+            cameras.push(CameraDeviceInfo { path, name, driver });
+        }
+    }
+
+    (cameras, loopback_outputs)
+}
+
+pub fn probe_active_audio_apps() -> Vec<ActiveAudioApp> {
+    let Ok(out) = Command::new("pactl").args(["list", "sink-inputs"]).output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_pactl_sink_inputs(&text)
+}
+
+pub fn parse_pactl_sink_inputs(text: &str) -> Vec<ActiveAudioApp> {
+    let mut grouped: Vec<ActiveAudioApp> = Vec::new();
+    let mut cur_id: Option<String> = None;
+    let mut cur_sink = String::new();
+    let mut cur_app = String::new();
+    let mut cur_bin = String::new();
+    let mut cur_media = String::new();
+    let mut cur_node = String::new();
+
+    let flush = |grouped: &mut Vec<ActiveAudioApp>,
+                 id: Option<String>,
+                 sink: &mut String,
+                 app: &mut String,
+                 bin: &mut String,
+                 media: &mut String,
+                 node: &mut String| {
+        let Some(id) = id else { return };
+        let app_label = if !app.is_empty() {
+            app.clone()
+        } else if !bin.is_empty() {
+            bin.clone()
+        } else if !node.is_empty() {
+            node.clone()
+        } else {
+            format!("App #{id}")
+        };
+        // Never list our own loopback/mix streams
+        let lower = app_label.to_ascii_lowercase();
+        if lower.contains("wl-screenrec") || lower.contains("wl_screenrec") || lower.contains("loopback") {
+            sink.clear();
+            app.clear();
+            bin.clear();
+            media.clear();
+            node.clear();
+            return;
+        }
+        if let Some(existing) = grouped
+            .iter_mut()
+            .find(|g| g.app_name.eq_ignore_ascii_case(&app_label))
+        {
+            if !existing.sink_input_ids.contains(&id) {
+                existing.sink_input_ids.push(id);
+            }
+            if existing.media_name.is_empty() && !media.is_empty() {
+                existing.media_name = media.clone();
+            }
+            if existing.node_name.is_empty() && !node.is_empty() {
+                existing.node_name = node.clone();
+            }
+        } else {
+            grouped.push(ActiveAudioApp {
+                app_name: app_label,
+                binary: bin.clone(),
+                media_name: media.clone(),
+                node_name: node.clone(),
+                sink_input_ids: vec![id],
+                original_sink: sink.clone(),
+            });
+        }
+        sink.clear();
+        app.clear();
+        bin.clear();
+        media.clear();
+        node.clear();
+    };
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Sink Input #") {
+            flush(
+                &mut grouped,
+                cur_id.take(),
+                &mut cur_sink,
+                &mut cur_app,
+                &mut cur_bin,
+                &mut cur_media,
+                &mut cur_node,
+            );
+            cur_id = Some(rest.trim().to_string());
+        } else if let Some(rest) = trimmed.strip_prefix("Sink:") {
+            cur_sink = rest.trim().to_string();
+        } else if let Some(val) = extract_quoted_prop(trimmed, "application.name =") {
+            cur_app = val;
+        } else if let Some(val) = extract_quoted_prop(trimmed, "application.process.binary =") {
+            cur_bin = val;
+        } else if let Some(val) = extract_quoted_prop(trimmed, "media.name =") {
+            cur_media = val;
+        } else if let Some(val) = extract_quoted_prop(trimmed, "node.name =") {
+            cur_node = val;
+        }
+    }
+    flush(
+        &mut grouped,
+        cur_id.take(),
+        &mut cur_sink,
+        &mut cur_app,
+        &mut cur_bin,
+        &mut cur_media,
+        &mut cur_node,
+    );
+    grouped.sort_by(|a, b| a.app_name.to_lowercase().cmp(&b.app_name.to_lowercase()));
+    grouped
+}
+
+fn extract_quoted_prop(line: &str, prefix: &str) -> Option<String> {
+    let rest = line.strip_prefix(prefix)?.trim();
+    Some(rest.trim_matches('"').to_string())
 }
 
 fn probe_pactl_sources() -> Vec<AudioSourceInfo> {
@@ -412,4 +682,61 @@ pub fn probe_wayland_displays() -> Result<Vec<DisplayInfo>> {
 
     displays.sort_by(|a, b| a.x.cmp(&b.x).then(a.name.cmp(&b.name)));
     Ok(displays)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_camera_name_deduplicates_uvc_suffix() {
+        assert_eq!(
+            clean_camera_card_name("HP TrueVision HD Camera: HP Tru", "/dev/video0"),
+            "HP TrueVision HD Camera"
+        );
+        assert_eq!(
+            clean_camera_card_name("Logitech C920", "/dev/video0"),
+            "Logitech C920"
+        );
+        assert_eq!(clean_camera_card_name("   ", "/dev/video0"), "/dev/video0");
+    }
+
+    #[test]
+    fn parse_pactl_sink_inputs_groups_apps_and_skips_loopback() {
+        let sample = r#"
+Sink Input #42
+	Sink: 51
+	Properties:
+		media.name = "Lofi Beats"
+		application.name = "Firefox"
+		application.process.binary = "firefox"
+		node.name = "Firefox"
+
+Sink Input #43
+	Sink: 51
+	Properties:
+		media.name = "Notification"
+		application.name = "Firefox"
+		application.process.binary = "firefox"
+
+Sink Input #44
+	Sink: 51
+	Properties:
+		media.name = "Music"
+		application.name = "Spotify"
+		application.process.binary = "spotify"
+		node.name = "spotify"
+
+Sink Input #45
+	Sink: 51
+	Properties:
+		application.name = "wl-screenrec-mix loopback"
+"#;
+        let apps = parse_pactl_sink_inputs(sample);
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].app_name, "Firefox");
+        assert_eq!(apps[0].sink_input_ids, vec!["42", "43"]);
+        assert_eq!(apps[1].app_name, "Spotify");
+        assert_eq!(apps[1].node_name, "spotify");
+    }
 }

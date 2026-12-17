@@ -2,7 +2,9 @@
 name = "wl-screenrec-gui"
 version = "0.1.0"
 edition = "2024"
+authors = ["rry0ku <ishmeetsingharora07@gmail.com>"]
 description = "Native GPUI studio frontend for wl-screenrec"
+repository = "https://github.com/rry0ku/wl-screenrec"
 license-file = "../LICENSE"
 
 [dependencies]
@@ -16,3 +18,8 @@ dirs = "6"
 nix = { version = "0.32", default-features = false, features = ["signal", "process"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+smallvec = "1"
+memmap2 = "0.9"
+libc = "0.2"

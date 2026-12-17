@@ -5,6 +5,8 @@ use gpui::{
 use crate::{
     config::KeyValue,
     icons::Icon,
+    probe::{abbreviate_home, default_recordings_dir, free_disk_bytes},
+    process::{format_bytes, open_with_xdg},
     theme::FONT_MONO,
     ui::{FieldId, StudioView, widgets},
 };
@@ -56,6 +58,7 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
 
     let file_ctrl = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(8.0))
         .child(
@@ -63,7 +66,7 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
                 t,
                 "input-filename",
                 &cfg.filename,
-                "screenrecord.mp4",
+                "wlscreenrec.mp4",
                 view.active_field == Some(FieldId::Filename),
                 250.0,
             )
@@ -75,6 +78,7 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
 
     let muxer_ctrl = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(6.0))
         .child(
@@ -103,6 +107,12 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
             widgets::m3_chip(t, "mux-v4l2", "v4l2", cfg.ffmpeg_muxer == "v4l2").on_click(
                 cx.listener(|this, _, _, cx| {
                     this.store.current.ffmpeg_muxer = "v4l2".into();
+                    if !this.store.current.filename.trim().starts_with("/dev/video")
+                        && let Some(dev) = this.probe.video_devices.last().cloned()
+                    {
+                        this.store.current.filename = dev;
+                        this.store.current.auto_timestamp = false;
+                    }
                     this.persist();
                     cx.notify();
                 }),
@@ -118,15 +128,85 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
             ),
         );
 
+    let resolved_dir = cfg.resolved_output_dir();
+    let dir_display = abbreviate_home(&resolved_dir);
+    let open_dir_str = resolved_dir.display().to_string();
+    let free_label = free_disk_bytes(&resolved_dir)
+        .map(|b| format!("{} free", format_bytes(b)))
+        .unwrap_or_default();
+
+    let folder_ctrl = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            widgets::m3_input(
+                t,
+                "input-output-dir",
+                if cfg.output_dir.is_empty() {
+                    &dir_display
+                } else {
+                    &cfg.output_dir
+                },
+                &abbreviate_home(&default_recordings_dir()),
+                view.active_field == Some(FieldId::OutputDir),
+                235.0,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.focus_field(FieldId::OutputDir, window, cx);
+            })),
+        )
+        .child(
+            widgets::m3_button(t, "out-pick-dir", "Choose Folder...", Some(Icon::Folder), true)
+                .tooltip(widgets::tip(
+                    t,
+                    "Choose any directory using your system folder picker (defaults to XDG Videos)",
+                ))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.pick_output_folder(cx);
+                })),
+        )
+        .child(
+            widgets::m3_button(t, "out-open-dir", "Open", None, false)
+                .tooltip(widgets::tip(t, "Open recordings folder in file manager"))
+                .on_click(cx.listener(move |_, _, _, _| {
+                    let _ = std::fs::create_dir_all(&open_dir_str);
+                    open_with_xdg(&open_dir_str);
+                })),
+        )
+        .child(
+            widgets::m3_chip(t, "out-reset-dir", "Default Videos", cfg.output_dir.is_empty())
+                .tooltip(widgets::tip(
+                    t,
+                    "Reset save folder back to your system XDG Videos directory",
+                ))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.store.current.output_dir.clear();
+                    this.persist();
+                    cx.notify();
+                })),
+        );
+
     let file_card = widgets::m3_card(
         t,
-        "Output Target & Container",
-        Some("Container inferred from filename unless muxer overridden"),
+        "Save Folder & Container",
+        Some(if free_label.is_empty() {
+            "Defaults to system Videos folder"
+        } else {
+            &free_label
+        }),
         Some(Icon::Folder),
     )
     .child(widgets::setting_row(
         t,
-        "Output Path",
+        "Recordings Folder",
+        "Saved here by default (never hardcoded)",
+        folder_ctrl,
+    ))
+    .child(widgets::setting_row(
+        t,
+        "Filename Template",
         "-f, --filename",
         file_ctrl,
     ))
@@ -147,10 +227,15 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
         "Resolved Next Path",
         "Preview of next output target",
         div()
+            .max_w_full()
+            .overflow_hidden()
+            .whitespace_nowrap()
             .text_xs()
             .font_family(FONT_MONO)
             .text_color(t.on_surface_variant)
-            .child(cfg.resolved_filename()),
+            .child(abbreviate_home(&std::path::PathBuf::from(
+                cfg.resolved_filename(),
+            ))),
     ))
     .child(widgets::setting_row(
         t,
@@ -162,8 +247,8 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
     let mut mux_opts_body = div()
         .flex()
         .flex_col()
-        .gap(px(8.0))
-        .p(px(16.0))
+        .gap(t.gap(8.0))
+        .p(t.pad(16.0))
         .border_t_1()
         .border_color(t.outline_subtle);
     mux_opts_body = mux_opts_body.child(
@@ -180,13 +265,14 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
             )
             .child(
                 widgets::m3_button(t, "add-mux-opt", "Add Option", Some(Icon::Add), false)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let new_idx = this.store.current.ffmpeg_muxer_options.len();
                         this.store
                             .current
                             .ffmpeg_muxer_options
                             .push(KeyValue::default());
                         this.persist();
-                        cx.notify();
+                        this.focus_field(FieldId::MuxerOptKey(new_idx), window, cx);
                     })),
             ),
     );
@@ -195,6 +281,7 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
         mux_opts_body = mux_opts_body.child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(8.0))
                 .child(
@@ -255,8 +342,8 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
     let mut v4l2_chips = div()
         .flex()
         .flex_wrap()
-        .gap(px(8.0))
-        .p(px(16.0))
+        .gap(t.gap(8.0))
+        .p(t.pad(16.0))
         .border_t_1()
         .border_color(t.outline_subtle);
     if view.probe.video_devices.is_empty() {
@@ -296,7 +383,7 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
     div()
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(t.gap(14.0))
         .child(file_card)
         .child(mux_opts_card)
         .child(v4l2_card)
@@ -304,7 +391,7 @@ pub fn render_output_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
 
 fn set_extension(filename: &mut String, new_ext: &str) {
     if filename.starts_with("/dev/") || filename.trim().is_empty() {
-        *filename = format!("screenrecord.{new_ext}");
+        *filename = format!("wlscreenrec.{new_ext}");
         return;
     }
     if let Some((stem, _)) = filename.rsplit_once('.') {

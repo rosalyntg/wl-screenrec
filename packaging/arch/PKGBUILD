@@ -1,0 +1,84 @@
+# Maintainer: rry0ku <ishmeetsingharora07@gmail.com>
+pkgname=wl-screenrec-studio
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="High-performance DMA-BUF Wayland screen recorder with native GPUI studio GUI"
+arch=('x86_64' 'aarch64')
+url="https://github.com/rry0ku/wl-screenrec"
+license=('Apache-2.0')
+options=('!debug')
+depends=(
+  'ffmpeg'
+  'libdrm'
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  'libxcb'
+  'wayland'
+  'vulkan-icd-loader'
+  'fontconfig'
+)
+makedepends=(
+  'rust'
+  'cargo'
+  'clang'
+  'pkgconf'
+  'vulkan-headers'
+)
+optdepends=(
+  'slurp: interactive region selection'
+  'pipewire-pulse: desktop, microphone, and per-app audio capture'
+  'libnotify: desktop recording notifications'
+  'v4l2loopback-dkms: virtual camera streaming (--ffmpeg-muxer v4l2)'
+)
+provides=('wl-screenrec' 'wl-screenrec-gui')
+conflicts=('wl-screenrec' 'wl-screenrec-git')
+
+build() {
+  if [ "${WL_SCREENREC_PREBUILT:-0}" = "1" ]; then
+    return 0
+  fi
+  cd "${WL_SCREENREC_SRC:-$startdir/../..}"
+  export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}"
+  cargo build --release --locked --workspace
+}
+
+check() {
+  if [ "${WL_SCREENREC_PREBUILT:-0}" = "1" ]; then
+    return 0
+  fi
+  cd "${WL_SCREENREC_SRC:-$startdir/../..}"
+  export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}"
+  cargo test -p wl-screenrec-gui --locked
+}
+
+package() {
+  local src="${WL_SCREENREC_SRC:-$startdir/../..}"
+  cd "$src"
+
+  install -Dm755 target/release/wl-screenrec "$pkgdir/usr/bin/wl-screenrec"
+  install -Dm755 target/release/wl-screenrec-gui "$pkgdir/usr/bin/wl-screenrec-gui"
+
+  install -Dm644 gui/assets/wl-screenrec-gui.desktop \
+    "$pkgdir/usr/share/applications/wl-screenrec-gui.desktop"
+  install -Dm644 gui/assets/wl-screenrec-gui.png \
+    "$pkgdir/usr/share/wl-screenrec-gui/wl-screenrec-gui.png"
+
+  for size in 128 256 512; do
+    install -Dm644 "gui/assets/hicolor/${size}x${size}/apps/wl-screenrec-gui.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/wl-screenrec-gui.png"
+  done
+
+  # Generate CLI shell completions
+  install -dm755 \
+    "$pkgdir/usr/share/bash-completion/completions" \
+    "$pkgdir/usr/share/zsh/site-functions" \
+    "$pkgdir/usr/share/fish/vendor_completions.d"
+  target/release/wl-screenrec --generate-completions bash \
+    > "$pkgdir/usr/share/bash-completion/completions/wl-screenrec"
+  target/release/wl-screenrec --generate-completions zsh \
+    > "$pkgdir/usr/share/zsh/site-functions/_wl-screenrec"
+  target/release/wl-screenrec --generate-completions fish \
+    > "$pkgdir/usr/share/fish/vendor_completions.d/wl-screenrec.fish"
+
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

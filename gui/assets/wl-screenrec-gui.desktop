@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=WL ScreenRec
+GenericName=Wayland Screen Recorder
+Comment=Hardware-accelerated Wayland screen recorder
+Exec=wl-screenrec-gui
+Icon=wl-screenrec-gui
+Terminal=false
+Categories=AudioVideo;Video;Recorder;
+Keywords=screen;recorder;wayland;capture;video;replay;
+StartupWMClass=wl-screenrec-gui
+StartupNotify=true

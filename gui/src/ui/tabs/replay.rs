@@ -17,6 +17,7 @@ pub fn render_replay_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
 
     let duration_ctrl = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(6.0))
         .child(
@@ -130,6 +131,12 @@ pub fn render_replay_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
             "Waiting for wl-screenrec to flush encoders and write the container trailer.",
             true,
         ),
+        RecordingState::Compositing => (
+            t.amber,
+            "Compositing Camera Overlay",
+            "Merging the synced webcam overlay into the final video file.",
+            true,
+        ),
     };
 
     let mut header_row = div().flex().items_center().gap(px(8.0));
@@ -148,8 +155,8 @@ pub fn render_replay_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
     let mut live_body = div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
-        .p(px(18.0))
+        .gap(t.gap(12.0))
+        .p(t.pad(18.0))
         .border_t_1()
         .border_color(t.outline_subtle)
         .child(header_row)
@@ -164,7 +171,8 @@ pub fn render_replay_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
                 .px(px(16.0))
                 .rounded_full()
                 .bg(t.amber)
-                .hover(move |s| s.bg(t.amber_container))
+                .hover(move |s| s.bg(t.amber_hover))
+                .active(|s| s.opacity(0.85))
                 .cursor_pointer()
                 .flex()
                 .items_center()
@@ -196,7 +204,7 @@ pub fn render_replay_tab(view: &StudioView, cx: &mut Context<StudioView>) -> imp
     div()
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(t.gap(14.0))
         .child(config_card)
         .child(live_card)
 }
