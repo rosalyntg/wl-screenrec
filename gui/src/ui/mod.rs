@@ -176,6 +176,7 @@ pub struct StudioView {
     pub nav: NavSection,
     pub adv_tab: AdvancedTab,
     pub active_field: Option<FieldId>,
+    pub field_select_all: bool,
     pub is_probing: bool,
     pub store: AppStore,
     pub probe: SystemProbe,
@@ -457,6 +458,7 @@ impl StudioView {
             nav: NavSection::Record,
             adv_tab: AdvancedTab::Appearance,
             active_field: None,
+            field_select_all: false,
             is_probing: false,
             store,
             probe,
@@ -530,6 +532,8 @@ impl StudioView {
         self.camera_gen = 0;
         self.camera_drag = None;
         self.is_dragging_hue = false;
+        self.field_select_all = false;
+        self.confirm_delete_clip = None;
         self.sync_preview_target();
         self.sync_tray();
         if self.store.appearance.close_to_tray
@@ -757,6 +761,8 @@ impl StudioView {
 
     pub fn focus_field(&mut self, field: FieldId, window: &mut Window, cx: &mut Context<Self>) {
         self.active_field = Some(field);
+        self.field_select_all = false;
+        self.confirm_delete_clip = None;
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -1041,6 +1047,35 @@ impl StudioView {
         .detach();
     }
 
+    pub fn set_notice(&mut self, msg: impl Into<String>) {
+        let text = msg.into();
+        self.status_notice = Some(text.clone());
+        self.snackbar_seen = Some(text);
+        self.snackbar_deadline = Some(Instant::now() + Duration::from_secs(4));
+        self.snackbar_gen = self.snackbar_gen.wrapping_add(1);
+    }
+
+    pub fn play_saved_clip(&mut self, full_path: &str, cx: &mut Context<Self>) {
+        if std::path::Path::new(full_path).exists() {
+            open_with_xdg(full_path);
+            return;
+        }
+        self.store
+            .recent_clips
+            .retain(|c| c.full_path != full_path);
+        if self
+            .last_saved_clip
+            .as_ref()
+            .is_some_and(|c| c.full_path == full_path)
+        {
+            self.last_saved_clip = None;
+        }
+        self.confirm_delete_clip = None;
+        self.persist();
+        self.set_notice("Recording file no longer exists on disk (removed from list)");
+        cx.notify();
+    }
+
     pub fn delete_saved_clip(&mut self, full_path: &str, cx: &mut Context<Self>) {
         if self.confirm_delete_clip.as_deref() != Some(full_path) {
             self.confirm_delete_clip = Some(full_path.to_string());
@@ -1048,7 +1083,17 @@ impl StudioView {
             return;
         }
         self.confirm_delete_clip = None;
-        let _ = std::fs::remove_file(full_path);
+        let removed_msg = match std::fs::remove_file(full_path) {
+            Ok(()) => "Deleted recording file",
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                "Removed missing clip from list"
+            }
+            Err(err) => {
+                self.set_notice(format!("Could not delete file: {err}"));
+                cx.notify();
+                return;
+            }
+        };
         self.store
             .recent_clips
             .retain(|c| c.full_path != full_path);
@@ -1060,7 +1105,7 @@ impl StudioView {
             self.last_saved_clip = None;
         }
         self.persist();
-        self.status_notice = Some("Deleted recording file".into());
+        self.set_notice(removed_msg);
         cx.notify();
     }
 
@@ -1068,7 +1113,7 @@ impl StudioView {
         self.store.recent_clips.clear();
         self.confirm_delete_clip = None;
         self.persist();
-        self.status_notice = Some("Cleared recent recordings list".into());
+        self.set_notice("Cleared recent recordings list");
         cx.notify();
     }
 
@@ -1548,6 +1593,7 @@ impl StudioView {
 
         if key_lower == "escape" {
             self.active_field = None;
+            self.field_select_all = false;
             self.camera_drag = None;
             self.is_dragging_hue = false;
             self.show_shortcuts = false;
@@ -1560,6 +1606,7 @@ impl StudioView {
         }
 
         if key_lower == "tab" {
+            self.field_select_all = false;
             self.cycle_field(ks.modifiers.shift);
             cx.notify();
             return;
@@ -1583,6 +1630,9 @@ impl StudioView {
                 cx.notify();
             } else if !self.process.is_running() && self.countdown_remaining.is_none() {
                 self.start_replay_buffer();
+                cx.notify();
+            } else if self.process.is_running() {
+                self.set_notice("Replay buffer is not active (press F9 to stop recording)");
                 cx.notify();
             }
             return;
@@ -1663,6 +1713,7 @@ impl StudioView {
         };
 
         if key_lower == "enter" {
+            self.field_select_all = false;
             if field == FieldId::NewProfileName {
                 self.save_current_as_profile();
             } else {
@@ -1672,12 +1723,35 @@ impl StudioView {
             return;
         }
 
+        if ctrl && key_lower == "a" {
+            self.field_select_all = true;
+            cx.notify();
+            return;
+        }
+
+        if ctrl && key_lower == "x" {
+            self.field_select_all = false;
+            if let Some(buf) = self.field_mut(field) {
+                let text = buf.clone();
+                buf.clear();
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            self.on_field_edited(field);
+            cx.notify();
+            return;
+        }
+
         if ctrl && key_lower == "v" {
             if let Some(item) = cx.read_from_clipboard()
                 && let Some(text) = item.text()
             {
                 let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+                let replace_all = self.field_select_all;
+                self.field_select_all = false;
                 if let Some(buf) = self.field_mut(field) {
+                    if replace_all {
+                        buf.clear();
+                    }
                     buf.push_str(&clean);
                 }
                 self.on_field_edited(field);
@@ -1695,6 +1769,7 @@ impl StudioView {
         }
 
         if ctrl && (key_lower == "u" || key_lower == "backspace") {
+            self.field_select_all = false;
             if let Some(buf) = self.field_mut(field) {
                 buf.clear();
             }
@@ -1703,9 +1778,15 @@ impl StudioView {
             return;
         }
 
-        if key_lower == "backspace" {
+        if key_lower == "backspace" || key_lower == "delete" {
+            let clear_all = self.field_select_all;
+            self.field_select_all = false;
             if let Some(buf) = self.field_mut(field) {
-                buf.pop();
+                if clear_all {
+                    buf.clear();
+                } else {
+                    buf.pop();
+                }
             }
             self.on_field_edited(field);
             cx.notify();
@@ -1716,14 +1797,24 @@ impl StudioView {
             if let Some(ch) = &ks.key_char {
                 let clean: String = ch.chars().filter(|c| !c.is_control()).collect();
                 if !clean.is_empty() {
+                    let replace_all = self.field_select_all;
+                    self.field_select_all = false;
                     if let Some(buf) = self.field_mut(field) {
+                        if replace_all {
+                            buf.clear();
+                        }
                         buf.push_str(&clean);
                     }
                     self.on_field_edited(field);
                     cx.notify();
                 }
             } else if key_lower == "space" {
+                let replace_all = self.field_select_all;
+                self.field_select_all = false;
                 if let Some(buf) = self.field_mut(field) {
+                    if replace_all {
+                        buf.clear();
+                    }
                     buf.push(' ');
                 }
                 self.on_field_edited(field);
@@ -1864,6 +1955,11 @@ impl Render for StudioView {
             .button_layout()
             .unwrap_or_else(WindowButtonLayout::linux_default);
 
+        let close_hides_to_tray = self.store.appearance.close_to_tray
+            && (self.tray_handle.is_registered()
+                || self.process.is_running()
+                || self.countdown_remaining.is_some());
+
         let shortcuts_open = self.show_shortcuts;
         let mut left_header = div()
             .flex()
@@ -1877,6 +1973,7 @@ impl Render for StudioView {
                 &button_layout.left,
                 window_controls,
                 is_maximized,
+                close_hides_to_tray,
                 cx,
             )
         {
@@ -2012,6 +2109,7 @@ impl Render for StudioView {
                 &button_layout.right,
                 window_controls,
                 is_maximized,
+                close_hides_to_tray,
                 cx,
             )
         {
@@ -2214,8 +2312,8 @@ impl Render for StudioView {
                             .gap(px(6.0))
                             .child(
                                 widgets::m3_button(t, "saved-play", "Play Video", Some(Icon::Play), true)
-                                    .on_click(cx.listener(move |_, _, _, _| {
-                                        open_with_xdg(&play_path);
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.play_saved_clip(&play_path, cx);
                                     })),
                             )
                             .child(
@@ -2228,7 +2326,7 @@ impl Render for StudioView {
                                 widgets::m3_button(t, "saved-copy", "Copy Path", Some(Icon::Copy), false)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(copy_path.clone()));
-                                        this.status_notice = Some("Copied recording path".into());
+                                        this.set_notice("Copied recording path");
                                         cx.notify();
                                     })),
                             )
@@ -2663,8 +2761,17 @@ impl Render for StudioView {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     window.focus(&this.focus_handle, cx);
+                    let mut changed = false;
                     if this.active_field.is_some() {
                         this.active_field = None;
+                        this.field_select_all = false;
+                        changed = true;
+                    }
+                    if this.confirm_delete_clip.is_some() {
+                        this.confirm_delete_clip = None;
+                        changed = true;
+                    }
+                    if changed {
                         cx.notify();
                     }
                 }),
@@ -2711,6 +2818,7 @@ fn render_csd_controls(
     buttons: &[Option<WindowButton>],
     controls: WindowControls,
     is_maximized: bool,
+    close_hides_to_tray: bool,
     cx: &mut Context<StudioView>,
 ) -> Option<gpui::Div> {
     let visible: Vec<WindowButton> = buttons
@@ -2727,7 +2835,7 @@ fn render_csd_controls(
         return None;
     }
 
-    let mut row = div().flex_shrink_0().flex().items_center().gap(px(4.0));
+    let mut row = div().flex_shrink_0().flex().items_center().gap(px(6.0));
     for (idx, btn) in visible.into_iter().enumerate() {
         let (tip_text, is_close) = match btn {
             WindowButton::Minimize => ("Minimize window", false),
@@ -2739,7 +2847,14 @@ fn render_csd_controls(
                 },
                 false,
             ),
-            WindowButton::Close => ("Close WL ScreenRec", true),
+            WindowButton::Close => (
+                if close_hides_to_tray {
+                    "Hide to system tray (Ctrl+Q to quit)"
+                } else {
+                    "Close WL ScreenRec"
+                },
+                true,
+            ),
         };
 
         let glyph = match btn {
@@ -2785,7 +2900,7 @@ fn render_csd_controls(
                 .border_color(t.on_surface_variant)
                 .into_any_element(),
             WindowButton::Close => Icon::Close
-                .render(15.0, t.on_surface_variant)
+                .render(15.0, t.on_surface)
                 .into_any_element(),
         };
 
@@ -2794,19 +2909,16 @@ fn render_csd_controls(
         } else {
             t.surface_hover
         };
-        let hover_border = if is_close { t.record } else { t.outline };
 
         row = row.child(
             div()
                 .id((prefix, idx))
                 .flex_shrink_0()
-                .w(px(28.0))
-                .h(px(28.0))
+                .w(px(30.0))
+                .h(px(30.0))
                 .rounded_full()
-                .bg(t.surface_card)
-                .border_1()
-                .border_color(t.outline_subtle)
-                .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+                .bg(t.surface_high)
+                .hover(move |s| s.bg(hover_bg))
                 .active(|s| s.opacity(0.85))
                 .cursor_pointer()
                 .flex()

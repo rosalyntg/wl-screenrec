@@ -360,7 +360,7 @@ impl StatusNotifierItem {
     }
 
     fn activate(&self, _x: i32, _y: i32) {
-        let _ = self.shared.cmd_tx.send(AppCommand::ShowWindow);
+        let _ = self.shared.cmd_tx.send(AppCommand::ToggleWindow);
     }
 
     fn secondary_activate(&self, _x: i32, _y: i32) {

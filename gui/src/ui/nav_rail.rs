@@ -89,6 +89,8 @@ pub fn render_nav_rail(view: &StudioView, cx: &mut Context<StudioView>) -> impl 
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.nav = section;
                     this.active_field = None;
+                    this.field_select_all = false;
+                    this.confirm_delete_clip = None;
                     this.sync_preview_target();
                     cx.notify();
                 }))

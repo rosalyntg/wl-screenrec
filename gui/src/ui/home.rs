@@ -2737,6 +2737,7 @@ fn render_recent_recordings_card(
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| ".".into());
         let copy_path = clip.full_path.clone();
+        let copy_name = clip.display_name.clone();
         let del_path = clip.full_path.clone();
         let confirming = view.confirm_delete_clip.as_deref() == Some(clip.full_path.as_str());
         let ext_tag = PathBuf::from(&clip.display_name)
@@ -2763,6 +2764,7 @@ fn render_recent_recordings_card(
                     t,
                     "Click again to permanently delete this recording file from disk",
                 ))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.delete_saved_clip(&del_path, cx);
                 }))
@@ -2781,6 +2783,7 @@ fn render_recent_recordings_card(
                     t,
                     "Delete recording from disk (requires second click to confirm)",
                 ))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.delete_saved_clip(&del_path, cx);
                 }))
@@ -2821,8 +2824,8 @@ fn render_recent_recordings_card(
                                     t,
                                     "Play recording in your default video player",
                                 ))
-                                .on_click(cx.listener(move |_, _, _, _| {
-                                    open_with_xdg(&thumb_play_path);
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.play_saved_clip(&thumb_play_path, cx);
                                 }))
                                 .flex()
                                 .items_center()
@@ -2896,8 +2899,8 @@ fn render_recent_recordings_card(
                                 t,
                                 "Play recording in your default video player",
                             ))
-                            .on_click(cx.listener(move |_, _, _, _| {
-                                open_with_xdg(&play_path);
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.play_saved_clip(&play_path, cx);
                             })),
                         )
                         .child(
@@ -2917,7 +2920,7 @@ fn render_recent_recordings_card(
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         copy_path.clone(),
                                     ));
-                                    this.status_notice = Some("Copied recording path".into());
+                                    this.set_notice(format!("Copied {copy_name} path"));
                                     cx.notify();
                                 })),
                         )
