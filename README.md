@@ -13,7 +13,11 @@ Zero-copy DMA-BUF screen capture and GPU VAAPI encoding paired with a pure-Rust 
 [![GitHub Release](https://img.shields.io/github/v/release/rry0ku/wl-screenrec?include_prereleases&label=release)](https://github.com/rry0ku/wl-screenrec/releases)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-[GUI Features](#wl-screenrec-gui) · [Core Engine](#core-engine-wl-screenrec) · [Compositor Support](#system-requirements) · [Installation](#installation) · [Usage](#usage) · [CLI Reference](#cli-reference)
+[Screenshots](#screenshots) · [GUI Features](#wl-screenrec-gui) · [Core Engine](#core-engine-wl-screenrec) · [Compositor Support](#system-requirements) · [Installation](#installation) · [Usage](#usage) · [CLI Reference](#cli-reference)
+
+<br />
+
+<img src="screenshots/1.png" alt="WL ScreenRec Record Studio with live Wayland preview, audio routing, and save folder controls" width="100%" />
 
 </div>
 
@@ -24,7 +28,8 @@ Zero-copy DMA-BUF screen capture and GPU VAAPI encoding paired with a pure-Rust 
 `wl-screenrec-gui` is a native desktop frontend built with [GPUI](https://www.gpui.rs/) (`0.3`) in pure Rust. It wraps every flag and signal of the underlying `wl-screenrec` CLI without modifying the core recorder binary.
 
 ### Studio Capture & Live Preview
-- **Live Wayland Viewfinder:** Real-time `zwlr_screencopy` preview directly inside the app window (8-bit and 10-bit pixel formats, `YInvert`, and region crop or bounding-box preview), with configurable preview refresh rate (`5 / 15 / 30 fps`) and `Space` pause for 0% preview CPU.
+- **Dual-Protocol Live Viewfinder:** Real-time `zwlr-screencopy-unstable-v1` and `ext-image-copy-capture-v1` preview directly inside the app window (8-bit and 10-bit pixel formats, `YInvert`, and region crop or bounding-box preview), with configurable preview refresh rate (`5 / 15 / 30 fps`), `Space` pause for 0% preview CPU, and a Display Topology fallback on compositors without capture protocols.
+- **Cross-DE Native Integration:** Uses native compositor decorations on KDE Plasma, Hyprland, Sway, Labwc, Wayfire, niri, and X11, and automatically activates native client-side window controls (draggable header, system-ordered minimize/maximize/close buttons, and 8-way resize handles) on GNOME and COSMIC.
 - **In-Canvas Webcam Overlay:** Picture-in-picture V4L2 webcam feed rendered strictly inside the app preview canvas (never spawning a floating desktop window). Drag anywhere to reposition, drag the corner handle to resize, snap to any corner, mirror horizontally, choose `16:9` rounded or `1:1` circular alpha cutout, and let the GUI automatically composite the overlay into the final video via `ffmpeg`.
 - **Native Refresh-Rate Capture:** Probes each Wayland display's active mode (`Mode::Current`) and defaults to capturing up to the monitor's full native Hz (60, 120, 144, 165, 240, 360 Hz). Custom `--max-fps` caps remain configurable via presets or direct input and are automatically bounded to the active display's refresh rate.
 - **Display, Region & Virtual Camera:** One-click switching across multi-monitor setups, interactive `slurp` region selection (`-g`), cursor toggle (`--no-cursor`), and one-click `v4l2loopback` virtual camera streaming (`--ffmpeg-muxer v4l2`).
@@ -39,6 +44,19 @@ Zero-copy DMA-BUF screen capture and GPU VAAPI encoding paired with a pure-Rust 
 - **Countdown, Auto-Stop & Library:** Optional pre-recording countdown (`0 / 3 / 5s`), custom Auto-Stop timer (`1` to `1440` minutes), desktop notifications (`notify-send`), and a persisted **Recent Recordings** library with Play, Open Folder, Copy Path, and 2-click Delete.
 - **Themes, Accent Palette & Scaling:** **OLED Black** (`#000000`), **Dark**, and **Light** themes, 12 accent swatches, a draggable continuous hue spectrum bar, and custom `#RRGGBB` hex input with automatic WCAG AA contrast calibration. Includes UI scaling (`90% / 100% / 110% / 125%`) and Comfortable/Compact density.
 - **Full CLI Parity & Diagnostics:** Built-in and custom saved profiles (`~/.config/wl-screenrec-gui/config.toml`), live stderr console, exact generated CLI command preview/copy, and shell completion export (`bash`, `zsh`, `fish`, `elvish`, `powershell`).
+
+### Screenshots
+
+<p align="center">
+  <img src="screenshots/3.png" alt="Settings Appearance tab with OLED Black, Dark, and Light themes, draggable accent spectrum, scaling, and timers" width="100%" />
+  <br />
+  <em>Appearance &amp; Controls: OLED Black / Dark / Light themes, WCAG AA draggable accent spectrum, UI scaling, preview rate, countdown, and custom auto-stop timer.</em>
+</p>
+
+| Presets &amp; Profiles | Console &amp; Diagnostics |
+| :---: | :---: |
+| <img src="screenshots/2.png" alt="Presets and Profiles view with built-in one-tap configurations and saved user profiles" width="100%" /> | <img src="screenshots/4.png" alt="Console and Diagnostics view with generated CLI command, live process logs, and shell completion export" width="100%" /> |
+| *One-tap built-in presets (4:4:4 HEVC, Replay 30s, v4l2 Webcam, Low-Power) and custom TOML profiles.* | *Exact generated CLI command preview, live stderr/stdout logs, verbosity controls, and shell completions.* |
 
 ---
 

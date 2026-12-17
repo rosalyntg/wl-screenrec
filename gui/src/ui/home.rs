@@ -558,6 +558,150 @@ fn render_live_preview_viewport(
                         .child("Scanning displays and starting live preview..."),
                 ),
         );
+    } else if view.preview_handle.is_protocol_unsupported()
+        || !view.probe.is_wayland
+        || (!view.probe.has_capture_protocol() && !view.probe.displays.is_empty())
+    {
+        let compact_topo = view.probe.displays.len() > 2 || video_h < 230.0;
+        let card_w = if compact_topo { 132.0 } else { 172.0 };
+        let card_h = if compact_topo { 74.0 } else { 98.0 };
+
+        let mut monitor_cards = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .gap(px(if compact_topo { 8.0 } else { 12.0 }));
+
+        for (idx, disp) in view.probe.displays.iter().enumerate() {
+            let selected = cfg.capture_mode == CaptureMode::Display
+                && (cfg.output == disp.name || (cfg.output.is_empty() && idx == 0));
+            let disp_name = disp.name.clone();
+            let hz_label = if disp.refresh_hz > 0.0 {
+                format!("{:.0} Hz", disp.refresh_hz.round())
+            } else {
+                "60 Hz".into()
+            };
+            monitor_cards = monitor_cards.child(
+                div()
+                    .id(("topo-disp", idx))
+                    .w(px(card_w))
+                    .h(px(card_h))
+                    .p(px(if compact_topo { 8.0 } else { 12.0 }))
+                    .rounded(px(12.0))
+                    .bg(if selected {
+                        t.primary_container
+                    } else {
+                        t.surface_high
+                    })
+                    .border_2()
+                    .border_color(if selected {
+                        t.primary
+                    } else {
+                        t.outline_subtle
+                    })
+                    .hover(move |s| {
+                        s.bg(if selected {
+                            t.primary_container_hover
+                        } else {
+                            t.surface_hover
+                        })
+                        .border_color(t.primary)
+                    })
+                    .cursor_pointer()
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.store.current.capture_mode = CaptureMode::Display;
+                        this.store.current.output = disp_name.clone();
+                        this.store
+                            .current
+                            .clamp_max_fps_to_display(&this.probe.displays);
+                        this.persist();
+                        this.sync_preview_target();
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(if selected {
+                                        t.on_primary_container
+                                    } else {
+                                        t.on_surface
+                                    })
+                                    .child(disp.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(FONT_MONO)
+                                    .text_color(if selected {
+                                        t.on_primary_container
+                                    } else {
+                                        t.on_surface_variant
+                                    })
+                                    .child(hz_label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(FONT_MONO)
+                            .text_color(if selected {
+                                t.on_primary_container
+                            } else {
+                                t.on_surface_muted
+                            })
+                            .child(format!("{}x{}", disp.pixel_width, disp.pixel_height)),
+                    ),
+            );
+        }
+
+        let compat_note = if !view.probe.is_wayland {
+            format!(
+                "Session: {} (X11). Live preview and wl-screenrec require a Wayland compositor.",
+                view.probe.desktop_env
+            )
+        } else {
+            format!(
+                "Session: {}. Live preview requires wlr-screencopy or ext-image-copy-capture.",
+                view.probe.desktop_env
+            )
+        };
+
+        video_box = video_box.child(
+            div()
+                .w_full()
+                .px(px(16.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(if compact_topo { 8.0 } else { 12.0 }))
+                .children((!view.probe.displays.is_empty()).then_some(monitor_cards))
+                .child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .rounded(px(10.0))
+                        .bg(t.overlay_scrim)
+                        .border_1()
+                        .border_color(t.outline_subtle)
+                        .text_xs()
+                        .font_family(FONT_MONO)
+                        .text_color(rgb(0xd0d6df))
+                        .child(compat_note),
+                ),
+        );
     } else if let Some(err) = view
         .preview_handle
         .error()

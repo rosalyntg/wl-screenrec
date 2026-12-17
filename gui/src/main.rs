@@ -7,7 +7,7 @@ mod process;
 mod theme;
 mod ui;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, process::{Command, Stdio}, sync::Arc};
 
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use gpui_platform::application;
@@ -26,16 +26,14 @@ pub fn installed_logo_path() -> Option<PathBuf> {
     dirs::data_dir().map(|d| d.join("wl-screenrec-gui").join("wl-screenrec-gui.png"))
 }
 
-fn write_if_changed(path: &PathBuf, bytes: &[u8]) {
-    let unchanged = std::fs::metadata(path)
-        .map(|m| m.len() == bytes.len() as u64)
-        .unwrap_or(false);
-    if !unchanged {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let _ = std::fs::write(path, bytes);
+fn write_if_changed(path: &PathBuf, bytes: &[u8]) -> bool {
+    if std::fs::read(path).ok().as_deref() == Some(bytes) {
+        return false;
     }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(path, bytes).is_ok()
 }
 
 fn register_desktop_logo() {
@@ -46,7 +44,7 @@ fn register_desktop_logo() {
     let hd_logo = data_dir
         .join("wl-screenrec-gui")
         .join("wl-screenrec-gui.png");
-    write_if_changed(&hd_logo, APP_LOGO_PNG);
+    let mut icons_changed = write_if_changed(&hd_logo, APP_LOGO_PNG);
 
     for (dim, bytes) in [
         ("512x512", APP_LOGO_512_PNG),
@@ -59,7 +57,17 @@ fn register_desktop_logo() {
             .join(dim)
             .join("apps")
             .join("wl-screenrec-gui.png");
-        write_if_changed(&icon_path, bytes);
+        icons_changed |= write_if_changed(&icon_path, bytes);
+    }
+
+    if icons_changed {
+        let hicolor_dir = data_dir.join("icons").join("hicolor");
+        let _ = Command::new("gtk-update-icon-cache")
+            .args(["-f", "-t"])
+            .arg(&hicolor_dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
 
     // Respect system-wide desktop entry when installed in /usr.
@@ -72,12 +80,8 @@ fn register_desktop_logo() {
         return;
     }
 
-    let desktop_path = data_dir
-        .join("applications")
-        .join("wl-screenrec-gui.desktop");
-    if let Some(parent) = desktop_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
+    let apps_dir = data_dir.join("applications");
+    let desktop_path = apps_dir.join("wl-screenrec-gui.desktop");
     let exe_str = exe_path
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "wl-screenrec-gui".into());
@@ -96,7 +100,19 @@ fn register_desktop_logo() {
          StartupNotify=true\n",
         hd_logo.display()
     );
-    let _ = std::fs::write(desktop_path, desktop_entry);
+    if write_if_changed(&desktop_path, desktop_entry.as_bytes()) {
+        let _ = Command::new("update-desktop-database")
+            .arg(&apps_dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+fn load_window_icon() -> Option<Arc<image::RgbaImage>> {
+    image::load_from_memory(APP_LOGO_256_PNG)
+        .ok()
+        .map(|img| Arc::new(img.to_rgba8()))
 }
 
 fn main() {
@@ -120,6 +136,7 @@ fn main() {
                     ..Default::default()
                 }),
                 app_id: Some("wl-screenrec-gui".into()),
+                icon: load_window_icon(),
                 ..Default::default()
             },
             |window, cx| {

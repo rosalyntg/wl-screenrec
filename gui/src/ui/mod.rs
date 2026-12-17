@@ -12,10 +12,11 @@ use std::{
 };
 
 use gpui::{
-    Animation, AnimationExt as _, Bounds, ClipboardItem, Context, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, Keystroke, MouseButton, MouseMoveEvent, MouseUpEvent,
-    ParentElement, PathPromptOptions, Pixels, Point, Render, RenderImage,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, ease_out_quint, px,
+    Animation, AnimationExt as _, Bounds, ClipboardItem, Context, Decorations, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, Keystroke, MouseButton, MouseMoveEvent,
+    MouseUpEvent, ParentElement, PathPromptOptions, Pixels, Point, Render, RenderImage, ResizeEdge,
+    StatefulInteractiveElement, Styled, Subscription, Task, Tiling, Window, WindowButton,
+    WindowButtonLayout, WindowControls, div, ease_out_quint, px,
 };
 
 use crate::{
@@ -522,7 +523,19 @@ impl StudioView {
                         view.probe.audio_sources.len(),
                     ));
                 }
-                view.sync_preview_target();
+                let target = compute_preview_target(
+                    &view.store.current,
+                    view.preview_enabled,
+                    view.preview_crop_to_area,
+                    view.nav,
+                    view.store.appearance.preview_fps.interval_ms(),
+                    &view.store.appearance.accent_hex,
+                );
+                view.preview_handle = LivePreviewHandle::start(target);
+                if let Some(old) = view.preview_image.take() {
+                    cx.drop_image(old, None);
+                    view.preview_gen = 0;
+                }
                 cx.notify();
             });
         })
@@ -1622,8 +1635,205 @@ impl Render for StudioView {
             RecordingState::Idle => None,
         };
 
+        let decorations = window.window_decorations();
+        let is_csd = matches!(decorations, Decorations::Client { .. });
+        let csd_tiling = match decorations {
+            Decorations::Client { tiling } => tiling,
+            Decorations::Server => Tiling::default(),
+        };
+        let window_controls = window.window_controls();
+        let is_maximized = window.is_maximized();
+        let button_layout = cx
+            .button_layout()
+            .unwrap_or_else(WindowButtonLayout::linux_default);
+
         let shortcuts_open = self.show_shortcuts;
-        let top_bar = div()
+        let mut left_header = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(10.0));
+        if is_csd
+            && let Some(left_btns) = render_csd_controls(
+                t,
+                "csd-left",
+                &button_layout.left,
+                window_controls,
+                is_maximized,
+                cx,
+            )
+        {
+            left_header = left_header.child(left_btns);
+        }
+        left_header = left_header
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xl()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(t.on_surface)
+                    .child(self.nav.title()),
+            )
+            .children(live_state_badge.map(|(bg, fg, dot, label)| {
+                div()
+                    .px(px(9.0))
+                    .py(px(3.0))
+                    .rounded_full()
+                    .bg(bg)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(widgets::status_dot(dot))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(FONT_MONO)
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(fg)
+                            .child(label),
+                    )
+            }))
+            .children(free_pill_text.map(|txt| {
+                div()
+                    .id("top-free-disk")
+                    .px(px(9.0))
+                    .py(px(3.0))
+                    .rounded(px(8.0))
+                    .bg(if low_disk {
+                        t.amber_container
+                    } else {
+                        t.surface_low
+                    })
+                    .border_1()
+                    .border_color(if low_disk {
+                        t.amber
+                    } else {
+                        t.outline_subtle
+                    })
+                    .tooltip(widgets::tip(
+                        t,
+                        "Available free disk space on your selected recordings folder",
+                    ))
+                    .text_xs()
+                    .font_family(FONT_MONO)
+                    .text_color(if low_disk {
+                        t.on_amber_container
+                    } else {
+                        t.on_surface_muted
+                    })
+                    .child(txt)
+            }));
+
+        let mut right_header = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .id("top-status-pill")
+                    .max_w(px((self.viewport_w * 0.38).clamp(150.0, 420.0)))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .px(px(12.0))
+                    .py(px(5.0))
+                    .rounded(px(10.0))
+                    .bg(t.surface_card)
+                    .border_1()
+                    .border_color(t.outline_subtle)
+                    .hover(move |s| s.bg(t.surface_hover).border_color(t.outline))
+                    .active(|s| s.opacity(0.85))
+                    .cursor_pointer()
+                    .tooltip(widgets::tip(
+                        t,
+                        if has_notice {
+                            "Click to dismiss status message"
+                        } else {
+                            "Active profile (click to open Presets & Profiles)"
+                        },
+                    ))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if has_notice {
+                            this.status_notice = None;
+                        } else {
+                            this.nav = NavSection::Presets;
+                            this.active_field = None;
+                            this.sync_preview_target();
+                        }
+                        cx.notify();
+                    }))
+                    .text_xs()
+                    .font_family(FONT_MONO)
+                    .text_color(if has_notice {
+                        t.on_surface
+                    } else {
+                        t.on_surface_variant
+                    })
+                    .child(status_text),
+            )
+            .child(
+                div()
+                    .id("top-shortcuts-btn")
+                    .flex_shrink_0()
+                    .h(px(28.0))
+                    .px(px(10.0))
+                    .rounded(px(10.0))
+                    .bg(if self.show_shortcuts {
+                        t.primary_container
+                    } else {
+                        t.surface_card
+                    })
+                    .border_1()
+                    .border_color(if self.show_shortcuts {
+                        t.primary
+                    } else {
+                        t.outline_subtle
+                    })
+                    .hover(move |s| {
+                        s.bg(if shortcuts_open {
+                            t.primary_container_hover
+                        } else {
+                            t.surface_hover
+                        })
+                        .border_color(t.outline)
+                    })
+                    .active(|s| s.opacity(0.85))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .font_family(FONT_MONO)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(if self.show_shortcuts {
+                        t.on_primary_container
+                    } else {
+                        t.on_surface_variant
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_shortcuts = !this.show_shortcuts;
+                        cx.notify();
+                    }))
+                    .tooltip(widgets::tip(t, "Show or hide keyboard shortcuts (?)"))
+                    .child("? Keys"),
+            );
+
+        if is_csd
+            && let Some(right_btns) = render_csd_controls(
+                t,
+                "csd-right",
+                &button_layout.right,
+                window_controls,
+                is_maximized,
+                cx,
+            )
+        {
+            right_header = right_header.child(right_btns);
+        }
+
+        let mut top_bar = div()
+            .id("app-top-bar")
             .w_full()
             .min_w_0()
             .px(t.pad(22.0))
@@ -1635,164 +1845,26 @@ impl Render for StudioView {
             .items_center()
             .justify_between()
             .gap(t.gap(10.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_xl()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(t.on_surface)
-                            .child(self.nav.title()),
-                    )
-                    .children(live_state_badge.map(|(bg, fg, dot, label)| {
-                        div()
-                            .px(px(9.0))
-                            .py(px(3.0))
-                            .rounded_full()
-                            .bg(bg)
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(widgets::status_dot(dot))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_family(FONT_MONO)
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(fg)
-                                    .child(label),
-                            )
-                    }))
-                    .children(free_pill_text.map(|txt| {
-                        div()
-                            .id("top-free-disk")
-                            .px(px(9.0))
-                            .py(px(3.0))
-                            .rounded(px(8.0))
-                            .bg(if low_disk {
-                                t.amber_container
-                            } else {
-                                t.surface_low
-                            })
-                            .border_1()
-                            .border_color(if low_disk {
-                                t.amber
-                            } else {
-                                t.outline_subtle
-                            })
-                            .tooltip(widgets::tip(
-                                t,
-                                "Available free disk space on your selected recordings folder",
-                            ))
-                            .text_xs()
-                            .font_family(FONT_MONO)
-                            .text_color(if low_disk {
-                                t.on_amber_container
-                            } else {
-                                t.on_surface_muted
-                            })
-                            .child(txt)
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .id("top-status-pill")
-                            .max_w(px((self.viewport_w * 0.42).clamp(160.0, 440.0)))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .px(px(12.0))
-                            .py(px(5.0))
-                            .rounded(px(10.0))
-                            .bg(t.surface_card)
-                            .border_1()
-                            .border_color(t.outline_subtle)
-                            .hover(move |s| s.bg(t.surface_hover).border_color(t.outline))
-                            .active(|s| s.opacity(0.85))
-                            .cursor_pointer()
-                            .tooltip(widgets::tip(
-                                t,
-                                if has_notice {
-                                    "Click to dismiss status message"
-                                } else {
-                                    "Active profile (click to open Presets & Profiles)"
-                                },
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if has_notice {
-                                    this.status_notice = None;
-                                } else {
-                                    this.nav = NavSection::Presets;
-                                    this.active_field = None;
-                                    this.sync_preview_target();
-                                }
-                                cx.notify();
-                            }))
-                            .text_xs()
-                            .font_family(FONT_MONO)
-                            .text_color(if has_notice {
-                                t.on_surface
-                            } else {
-                                t.on_surface_variant
-                            })
-                            .child(status_text),
-                    )
-                    .child(
-                        div()
-                            .id("top-shortcuts-btn")
-                            .flex_shrink_0()
-                            .h(px(28.0))
-                            .px(px(10.0))
-                            .rounded(px(10.0))
-                            .bg(if self.show_shortcuts {
-                                t.primary_container
-                            } else {
-                                t.surface_card
-                            })
-                            .border_1()
-                            .border_color(if self.show_shortcuts {
-                                t.primary
-                            } else {
-                                t.outline_subtle
-                            })
-                            .hover(move |s| {
-                                s.bg(if shortcuts_open {
-                                    t.primary_container_hover
-                                } else {
-                                    t.surface_hover
-                                })
-                                .border_color(t.outline)
-                            })
-                            .active(|s| s.opacity(0.85))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_xs()
-                            .font_family(FONT_MONO)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(if self.show_shortcuts {
-                                t.on_primary_container
-                            } else {
-                                t.on_surface_variant
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_shortcuts = !this.show_shortcuts;
-                                cx.notify();
-                            }))
-                            .tooltip(widgets::tip(t, "Show or hide keyboard shortcuts (?)"))
-                            .child("? Keys"),
-                    ),
-            );
+            .child(left_header)
+            .child(right_header);
+
+        if is_csd {
+            let can_maximize = window_controls.maximize;
+            top_bar = top_bar.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                if event.click_count == 2 && can_maximize {
+                    window.zoom_window();
+                } else {
+                    window.start_window_move();
+                }
+                cx.stop_propagation();
+            });
+            if window_controls.window_menu {
+                top_bar = top_bar.on_mouse_down(MouseButton::Right, |event, window, cx| {
+                    window.show_window_menu(event.position);
+                    cx.stop_propagation();
+                });
+            }
+        }
 
         let mut content = div()
             .id("oled-main-scroll")
@@ -2323,7 +2395,8 @@ impl Render for StudioView {
             .child(content)
             .child(transport::render_transport_bar(self, cx));
 
-        div()
+        let mut root = div()
+            .relative()
             .track_focus(&self.focus_handle)
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -2338,10 +2411,293 @@ impl Render for StudioView {
                 }),
             )
             .size_full()
+            .overflow_hidden()
             .flex()
             .bg(t.bg_oled)
             .text_color(t.on_surface)
             .child(nav_rail::render_nav_rail(self, cx))
-            .child(main_col)
+            .child(main_col);
+
+        if is_csd && !is_maximized {
+            if !csd_tiling.is_tiled() {
+                root = root
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(t.outline);
+            } else {
+                if !csd_tiling.top {
+                    root = root.border_t_1();
+                }
+                if !csd_tiling.bottom {
+                    root = root.border_b_1();
+                }
+                if !csd_tiling.left {
+                    root = root.border_l_1();
+                }
+                if !csd_tiling.right {
+                    root = root.border_r_1();
+                }
+                root = root.border_color(t.outline);
+            }
+            root = attach_csd_resize_handles(root, csd_tiling);
+        }
+
+        root
     }
+}
+
+fn render_csd_controls(
+    t: OledM3,
+    prefix: &'static str,
+    buttons: &[Option<WindowButton>],
+    controls: WindowControls,
+    is_maximized: bool,
+    cx: &mut Context<StudioView>,
+) -> Option<gpui::Div> {
+    let visible: Vec<WindowButton> = buttons
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|b| match b {
+            WindowButton::Minimize => controls.minimize,
+            WindowButton::Maximize => controls.maximize,
+            WindowButton::Close => true,
+        })
+        .collect();
+    if visible.is_empty() {
+        return None;
+    }
+
+    let mut row = div().flex_shrink_0().flex().items_center().gap(px(4.0));
+    for (idx, btn) in visible.into_iter().enumerate() {
+        let (tip_text, is_close) = match btn {
+            WindowButton::Minimize => ("Minimize window", false),
+            WindowButton::Maximize => (
+                if is_maximized {
+                    "Restore window"
+                } else {
+                    "Maximize window"
+                },
+                false,
+            ),
+            WindowButton::Close => ("Close WL ScreenRec", true),
+        };
+
+        let glyph = match btn {
+            WindowButton::Minimize => div()
+                .w(px(10.0))
+                .h(px(1.5))
+                .rounded_full()
+                .bg(t.on_surface_variant)
+                .into_any_element(),
+            WindowButton::Maximize if is_maximized => div()
+                .relative()
+                .w(px(10.0))
+                .h(px(10.0))
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(0.0))
+                        .right(px(0.0))
+                        .w(px(7.0))
+                        .h(px(7.0))
+                        .rounded_tr(px(1.5))
+                        .border_t_1()
+                        .border_r_1()
+                        .border_color(t.on_surface_variant),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(px(0.0))
+                        .left(px(0.0))
+                        .w(px(7.0))
+                        .h(px(7.0))
+                        .rounded(px(1.5))
+                        .border_1()
+                        .border_color(t.on_surface_variant),
+                )
+                .into_any_element(),
+            WindowButton::Maximize => div()
+                .w(px(9.0))
+                .h(px(9.0))
+                .rounded(px(1.5))
+                .border_1()
+                .border_color(t.on_surface_variant)
+                .into_any_element(),
+            WindowButton::Close => Icon::Close
+                .render(15.0, t.on_surface_variant)
+                .into_any_element(),
+        };
+
+        let hover_bg = if is_close {
+            t.record_container
+        } else {
+            t.surface_hover
+        };
+        let hover_border = if is_close { t.record } else { t.outline };
+
+        row = row.child(
+            div()
+                .id((prefix, idx))
+                .flex_shrink_0()
+                .w(px(28.0))
+                .h(px(28.0))
+                .rounded_full()
+                .bg(t.surface_card)
+                .border_1()
+                .border_color(t.outline_subtle)
+                .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+                .active(|s| s.opacity(0.85))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .tooltip(widgets::tip(t, tip_text))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |_, _, window, _| match btn {
+                    WindowButton::Minimize => window.minimize_window(),
+                    WindowButton::Maximize => window.zoom_window(),
+                    WindowButton::Close => window.remove_window(),
+                }))
+                .child(glyph),
+        );
+    }
+    Some(row)
+}
+
+fn attach_csd_resize_handles(mut root: gpui::Div, tiling: Tiling) -> gpui::Div {
+    let edge = px(5.0);
+    let corner = px(9.0);
+
+    if !tiling.top {
+        root = root.child(
+            div()
+                .id("csd-resize-top")
+                .absolute()
+                .top(px(0.0))
+                .left(corner)
+                .right(corner)
+                .h(edge)
+                .cursor_ns_resize()
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.start_window_resize(ResizeEdge::Top);
+                    cx.stop_propagation();
+                }),
+        );
+    }
+    if !tiling.bottom {
+        root = root.child(
+            div()
+                .id("csd-resize-bottom")
+                .absolute()
+                .bottom(px(0.0))
+                .left(corner)
+                .right(corner)
+                .h(edge)
+                .cursor_ns_resize()
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.start_window_resize(ResizeEdge::Bottom);
+                    cx.stop_propagation();
+                }),
+        );
+    }
+    if !tiling.left {
+        root = root.child(
+            div()
+                .id("csd-resize-left")
+                .absolute()
+                .left(px(0.0))
+                .top(corner)
+                .bottom(corner)
+                .w(edge)
+                .cursor_ew_resize()
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.start_window_resize(ResizeEdge::Left);
+                    cx.stop_propagation();
+                }),
+        );
+    }
+    if !tiling.right {
+        root = root.child(
+            div()
+                .id("csd-resize-right")
+                .absolute()
+                .right(px(0.0))
+                .top(corner)
+                .bottom(corner)
+                .w(edge)
+                .cursor_ew_resize()
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.start_window_resize(ResizeEdge::Right);
+                    cx.stop_propagation();
+                }),
+        );
+    }
+    if !tiling.top && !tiling.left {
+        root = root.child(
+            div()
+                .id("csd-resize-tl")
+                .absolute()
+                .top(px(0.0))
+                .left(px(0.0))
+                .w(corner)
+                .h(corner)
+                .cursor_nwse_resize()
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.start_window_resize(ResizeEdge::TopLeft);
+                    cx.stop_propagation();
+                }),
+        );
+    }
+    if !tiling.top && !tiling.right {
+        root = root.child(
+            div()
+                .id("csd-resize-tr")
+                .absolute()
+                .top(px(0.0))
+                .right(px(0.0))
+                .w(corner)
+                .h(corner)
+                .cursor_nesw_resize()
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.start_window_resize(ResizeEdge::TopRight);
+                    cx.stop_propagation();
+                }),
+        );
+    }
+    if !tiling.bottom && !tiling.left {
+        root = root.child(
+            div()
+                .id("csd-resize-bl")
+                .absolute()
+                .bottom(px(0.0))
+                .left(px(0.0))
+                .w(corner)
+                .h(corner)
+                .cursor_nesw_resize()
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.start_window_resize(ResizeEdge::BottomLeft);
+                    cx.stop_propagation();
+                }),
+        );
+    }
+    if !tiling.bottom && !tiling.right {
+        root = root.child(
+            div()
+                .id("csd-resize-br")
+                .absolute()
+                .bottom(px(0.0))
+                .right(px(0.0))
+                .w(corner)
+                .h(corner)
+                .cursor_nwse_resize()
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.start_window_resize(ResizeEdge::BottomRight);
+                    cx.stop_propagation();
+                }),
+        );
+    }
+
+    root
 }

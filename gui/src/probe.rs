@@ -80,6 +80,11 @@ pub struct CameraDeviceInfo {
 
 #[derive(Debug, Clone, Default)]
 pub struct SystemProbe {
+    pub desktop_env: String,
+    pub is_wayland: bool,
+    pub has_wlr_screencopy: bool,
+    pub has_ext_image_copy: bool,
+    pub has_linux_dmabuf: bool,
     pub displays: Vec<DisplayInfo>,
     pub display_error: Option<String>,
     pub audio_sources: Vec<AudioSourceInfo>,
@@ -95,10 +100,19 @@ pub struct SystemProbe {
 }
 
 impl SystemProbe {
+    pub fn has_capture_protocol(&self) -> bool {
+        self.has_wlr_screencopy || self.has_ext_image_copy
+    }
+
     pub fn run(custom_binary: &str) -> Self {
-        let (displays, display_error) = match probe_wayland_displays() {
-            Ok(d) => (d, None),
-            Err(e) => (Vec::new(), Some(e.to_string())),
+        let desktop_env = detect_desktop_env();
+        let env_wayland = std::env::var("WAYLAND_DISPLAY")
+            .is_ok_and(|v| !v.trim().is_empty())
+            || std::env::var("XDG_SESSION_TYPE")
+                .is_ok_and(|v| v.trim().eq_ignore_ascii_case("wayland"));
+        let (displays, caps, display_error, is_wayland) = match probe_wayland_environment() {
+            Ok((d, caps)) => (d, caps, None, true),
+            Err(e) => (Vec::new(), WaylandCaps::default(), Some(e.to_string()), env_wayland),
         };
         let audio_sources = probe_pactl_sources();
         let active_audio_apps = probe_active_audio_apps();
@@ -109,6 +123,11 @@ impl SystemProbe {
         let resolved_binary = resolve_wl_screenrec_binary(custom_binary);
 
         Self {
+            desktop_env,
+            is_wayland,
+            has_wlr_screencopy: caps.wlr_screencopy,
+            has_ext_image_copy: caps.ext_image_copy,
+            has_linux_dmabuf: caps.linux_dmabuf,
             displays,
             display_error,
             audio_sources,
@@ -120,6 +139,65 @@ impl SystemProbe {
             has_ffmpeg,
             resolved_binary,
         }
+    }
+}
+
+pub fn detect_desktop_env() -> String {
+    let xdg = std::env::var("XDG_CURRENT_DESKTOP").ok();
+    let sess = std::env::var("DESKTOP_SESSION").ok();
+    let has_wl = std::env::var("WAYLAND_DISPLAY").is_ok_and(|v| !v.trim().is_empty());
+    let has_x11 = std::env::var("DISPLAY").is_ok_and(|v| !v.trim().is_empty());
+    normalize_desktop_env(xdg.as_deref(), sess.as_deref(), has_wl, has_x11)
+}
+
+fn normalize_desktop_env(
+    xdg_current: Option<&str>,
+    desktop_session: Option<&str>,
+    has_wayland: bool,
+    has_x11: bool,
+) -> String {
+    if let Some(xdg) = xdg_current {
+        let parts: Vec<&str> = xdg
+            .split(':')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !parts.is_empty() {
+            const KNOWN: &[&str] = &[
+                "GNOME",
+                "KDE",
+                "COSMIC",
+                "Hyprland",
+                "sway",
+                "niri",
+                "labwc",
+                "wayfire",
+                "river",
+                "XFCE",
+                "X-Cinnamon",
+                "MATE",
+                "LXQt",
+            ];
+            for &known in KNOWN {
+                if parts.iter().any(|p| p.eq_ignore_ascii_case(known)) {
+                    return known.to_string();
+                }
+            }
+            return parts[0].to_string();
+        }
+    }
+    if let Some(sess) = desktop_session {
+        let trimmed = sess.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if has_wayland {
+        "Wayland".into()
+    } else if has_x11 {
+        "X11".into()
+    } else {
+        "Linux".into()
     }
 }
 
@@ -201,6 +279,12 @@ pub fn run_slurp() -> Result<(i32, i32, u32, u32)> {
         .output()
         .context("Failed to execute slurp (is slurp installed?)")?;
     if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+        if stderr.contains("layer") || stderr.contains("compositor") || stderr.contains("protocol") {
+            bail!(
+                "slurp is not supported by this compositor; enter X/Y/W/H coordinates in Settings -> Capture"
+            );
+        }
         bail!("Region selection cancelled");
     }
     let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -493,9 +577,17 @@ fn probe_pactl_sources() -> Vec<AudioSourceInfo> {
     sources
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct WaylandCaps {
+    wlr_screencopy: bool,
+    ext_image_copy: bool,
+    linux_dmabuf: bool,
+}
+
 #[derive(Default)]
 struct PartialDisplay {
     name: Option<String>,
+    wl_name: Option<String>,
     loc: Option<(i32, i32)>,
     logical_size: Option<(i32, i32)>,
     pixel_size: Option<(i32, i32)>,
@@ -569,6 +661,9 @@ impl Dispatch<WlOutput, ()> for WaylandProbeState {
             } => {
                 entry.transform = Some(t);
             }
+            wl_output::Event::Name { name } => {
+                entry.wl_name = Some(name);
+            }
             _ => {}
         }
     }
@@ -609,16 +704,31 @@ fn transform_label(t: Transform) -> (&'static str, bool) {
     }
 }
 
-pub fn probe_wayland_displays() -> Result<Vec<DisplayInfo>> {
+fn probe_wayland_environment() -> Result<(Vec<DisplayInfo>, WaylandCaps)> {
     let conn = Connection::connect_to_env()
         .context("Cannot connect to Wayland compositor (WAYLAND_DISPLAY not set)")?;
     let (gm, mut queue) =
         registry_queue_init::<WaylandProbeState>(&conn).context("Failed to init Wayland registry")?;
     let qh = queue.handle();
 
-    let xdg_mgr: ZxdgOutputManagerV1 = gm
+    let globals = gm.contents().clone_list();
+    let mut caps = WaylandCaps::default();
+    let mut has_ext_source = false;
+    let mut has_ext_copy = false;
+    for g in &globals {
+        match g.interface.as_str() {
+            "zwlr_screencopy_manager_v1" => caps.wlr_screencopy = true,
+            "ext_image_copy_capture_manager_v1" => has_ext_copy = true,
+            "ext_output_image_capture_source_manager_v1" => has_ext_source = true,
+            "zwp_linux_dmabuf_v1" => caps.linux_dmabuf = true,
+            _ => {}
+        }
+    }
+    caps.ext_image_copy = has_ext_copy && has_ext_source;
+
+    let xdg_mgr: Option<ZxdgOutputManagerV1> = gm
         .bind(&qh, 1..=ZxdgOutputManagerV1::interface().version, ())
-        .context("Compositor does not expose zxdg_output_manager_v1")?;
+        .ok();
 
     let registry = conn.display().get_registry(&qh, ());
     let mut state = WaylandProbeState {
@@ -627,15 +737,17 @@ pub fn probe_wayland_displays() -> Result<Vec<DisplayInfo>> {
 
     let mut bound_outputs = Vec::new();
     let mut bound_xdg = Vec::new();
-    for g in gm.contents().clone_list() {
+    for g in globals {
         if g.interface == WlOutput::interface().name {
             let ver = g.version.min(WlOutput::interface().version);
             let output: WlOutput = registry.bind(g.name, ver, &qh, ());
             let id = output.id();
-            let xdg = xdg_mgr.get_xdg_output(&output, &qh, id.clone());
+            if let Some(ref mgr) = xdg_mgr {
+                let xdg = mgr.get_xdg_output(&output, &qh, id.clone());
+                bound_xdg.push(xdg);
+            }
             state.outputs.insert(id, PartialDisplay::default());
             bound_outputs.push(output);
-            bound_xdg.push(xdg);
         }
     }
 
@@ -643,31 +755,30 @@ pub fn probe_wayland_displays() -> Result<Vec<DisplayInfo>> {
     queue.roundtrip(&mut state)?;
 
     let mut displays = Vec::new();
-    for partial in state.outputs.into_values() {
-        if let (
-            Some(name),
-            Some((x, y)),
-            Some((lw, lh)),
-            Some((pw, ph)),
-            Some(refresh_mhz),
-        ) = (
-            partial.name,
-            partial.loc,
-            partial.logical_size,
-            partial.pixel_size,
-            partial.refresh_mhz,
-        ) {
+    for (idx, partial) in state.outputs.into_values().enumerate() {
+        if let Some((pw, ph)) = partial.pixel_size {
+            let name = partial
+                .name
+                .or(partial.wl_name)
+                .unwrap_or_else(|| format!("Output-{}", idx + 1));
+            let (x, y) = partial.loc.unwrap_or((0, 0));
+            let (lw, lh) = partial.logical_size.unwrap_or((pw, ph));
+            let refresh_hz = partial
+                .refresh_mhz
+                .filter(|&r| r > 0)
+                .map(|r| f64::from(r) / 1000.0)
+                .unwrap_or(60.0);
             let (t_name, is_transformed) =
                 transform_label(partial.transform.unwrap_or(Transform::Normal));
             displays.push(DisplayInfo {
                 name,
                 x,
                 y,
-                logical_width: lw,
-                logical_height: lh,
+                logical_width: lw.max(1),
+                logical_height: lh.max(1),
                 pixel_width: pw,
                 pixel_height: ph,
-                refresh_hz: f64::from(refresh_mhz) / 1000.0,
+                refresh_hz,
                 transform_name: t_name.into(),
                 is_transformed,
             });
@@ -675,7 +786,7 @@ pub fn probe_wayland_displays() -> Result<Vec<DisplayInfo>> {
     }
 
     displays.sort_by(|a, b| a.x.cmp(&b.x).then(a.name.cmp(&b.name)));
-    Ok(displays)
+    Ok((displays, caps))
 }
 
 #[cfg(test)]
@@ -732,5 +843,15 @@ Sink Input #45
         assert_eq!(apps[0].sink_input_ids, vec!["42", "43"]);
         assert_eq!(apps[1].app_name, "Spotify");
         assert_eq!(apps[1].node_name, "spotify");
+    }
+
+    #[test]
+    fn normalize_desktop_env_handles_ubuntu_kde_cosmic_and_fallbacks() {
+        assert_eq!(normalize_desktop_env(Some("ubuntu:GNOME"), None, true, true), "GNOME");
+        assert_eq!(normalize_desktop_env(Some("KDE"), None, true, false), "KDE");
+        assert_eq!(normalize_desktop_env(Some("COSMIC"), None, true, false), "COSMIC");
+        assert_eq!(normalize_desktop_env(Some("Hyprland"), None, true, false), "Hyprland");
+        assert_eq!(normalize_desktop_env(Some(""), Some("sway"), true, false), "sway");
+        assert_eq!(normalize_desktop_env(None, None, false, true), "X11");
     }
 }

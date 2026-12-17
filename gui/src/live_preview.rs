@@ -28,9 +28,22 @@ use wayland_client::{
         wl_shm_pool::WlShmPool,
     },
 };
-use wayland_protocols::xdg::xdg_output::zv1::client::{
-    zxdg_output_manager_v1::ZxdgOutputManagerV1,
-    zxdg_output_v1::{self, ZxdgOutputV1},
+use wayland_protocols::{
+    ext::{
+        image_capture_source::v1::client::{
+            ext_image_capture_source_v1::ExtImageCaptureSourceV1,
+            ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
+        },
+        image_copy_capture::v1::client::{
+            ext_image_copy_capture_frame_v1::{self, ExtImageCopyCaptureFrameV1, FailureReason},
+            ext_image_copy_capture_manager_v1::{ExtImageCopyCaptureManagerV1, Options as ExtOptions},
+            ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
+        },
+    },
+    xdg::xdg_output::zv1::client::{
+        zxdg_output_manager_v1::ZxdgOutputManagerV1,
+        zxdg_output_v1::{self, ZxdgOutputV1},
+    },
 };
 use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_frame_v1::{self, Flags as FrameFlags, ZwlrScreencopyFrameV1},
@@ -74,6 +87,7 @@ struct SharedFrameSlot {
     bgra: Vec<u8>,
     source_label: String,
     error: Option<String>,
+    protocol_unsupported: bool,
 }
 
 pub struct LivePreviewSnapshot {
@@ -154,6 +168,13 @@ impl LivePreviewHandle {
 
     pub fn error(&self) -> Option<String> {
         self.slot.lock().ok().and_then(|s| s.error.clone())
+    }
+
+    pub fn is_protocol_unsupported(&self) -> bool {
+        self.slot
+            .lock()
+            .map(|s| s.protocol_unsupported)
+            .unwrap_or(false)
     }
 }
 
@@ -253,6 +274,12 @@ struct PreviewState {
     shm_buf: Option<ReusableShmBuffer>,
     copy_queued: bool,
     screencopy_version: u32,
+    ext_size: Option<(u32, u32)>,
+    ext_format: Option<ShmFormat>,
+    ext_pending_size: Option<(u32, u32)>,
+    ext_pending_format: Option<ShmFormat>,
+    ext_ready: bool,
+    ext_stopped: bool,
 }
 
 impl PreviewState {
@@ -383,17 +410,26 @@ impl Dispatch<WlOutput, ()> for PreviewState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
-        if let wl_output::Event::Mode {
-            flags: WEnum::Value(flags),
-            width,
-            height,
-            ..
-        } = event
-            && flags.contains(Mode::Current)
-            && let Some(entry) = state.outputs.get_mut(&proxy.id())
-        {
-            entry.pixel_w = width;
-            entry.pixel_h = height;
+        if let Some(entry) = state.outputs.get_mut(&proxy.id()) {
+            match event {
+                wl_output::Event::Mode {
+                    flags: WEnum::Value(flags),
+                    width,
+                    height,
+                    ..
+                } if flags.contains(Mode::Current) => {
+                    entry.pixel_w = width;
+                    entry.pixel_h = height;
+                    if entry.logical_w == 0 {
+                        entry.logical_w = width;
+                        entry.logical_h = height;
+                    }
+                }
+                wl_output::Event::Name { name } if entry.name.is_none() => {
+                    entry.name = Some(name);
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -497,12 +533,151 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for PreviewState {
     }
 }
 
+fn prefer_shm_format(current: Option<ShmFormat>, candidate: ShmFormat) -> Option<ShmFormat> {
+    let is_8bit = matches!(
+        candidate,
+        ShmFormat::Xrgb8888 | ShmFormat::Argb8888 | ShmFormat::Xbgr8888 | ShmFormat::Abgr8888
+    );
+    let is_10bit = matches!(
+        candidate,
+        ShmFormat::Xrgb2101010
+            | ShmFormat::Argb2101010
+            | ShmFormat::Xbgr2101010
+            | ShmFormat::Abgr2101010
+    );
+    let prev_is_10bit = current.is_some_and(|f| {
+        matches!(
+            f,
+            ShmFormat::Xrgb2101010
+                | ShmFormat::Argb2101010
+                | ShmFormat::Xbgr2101010
+                | ShmFormat::Abgr2101010
+        )
+    });
+    if (is_8bit && (current.is_none() || prev_is_10bit)) || (is_10bit && current.is_none()) {
+        Some(candidate)
+    } else {
+        current
+    }
+}
+
+impl Dispatch<ExtOutputImageCaptureSourceManagerV1, ()> for PreviewState {
+    fn event(
+        _state: &mut Self,
+        _proxy: &ExtOutputImageCaptureSourceManagerV1,
+        _event: <ExtOutputImageCaptureSourceManagerV1 as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ExtImageCaptureSourceV1, ()> for PreviewState {
+    fn event(
+        _state: &mut Self,
+        _proxy: &ExtImageCaptureSourceV1,
+        _event: <ExtImageCaptureSourceV1 as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ExtImageCopyCaptureManagerV1, ()> for PreviewState {
+    fn event(
+        _state: &mut Self,
+        _proxy: &ExtImageCopyCaptureManagerV1,
+        _event: <ExtImageCopyCaptureManagerV1 as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for PreviewState {
+    fn event(
+        state: &mut Self,
+        _proxy: &ExtImageCopyCaptureSessionV1,
+        event: <ExtImageCopyCaptureSessionV1 as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_image_copy_capture_session_v1::Event::BufferSize { width, height } => {
+                state.ext_pending_size = Some((width, height));
+            }
+            ext_image_copy_capture_session_v1::Event::ShmFormat {
+                format: WEnum::Value(fmt),
+            } => {
+                state.ext_pending_format = prefer_shm_format(state.ext_pending_format, fmt);
+            }
+            ext_image_copy_capture_session_v1::Event::Done => {
+                // Commit constraint batch atomically so mid-session updates stay consistent.
+                if let Some(sz) = state.ext_pending_size.take() {
+                    state.ext_size = Some(sz);
+                }
+                if let Some(fmt) = state.ext_pending_format.take() {
+                    state.ext_format = Some(fmt);
+                }
+                state.ext_ready = true;
+            }
+            ext_image_copy_capture_session_v1::Event::Stopped => {
+                state.ext_stopped = true;
+                state.outcome = FrameOutcome::Failed;
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for PreviewState {
+    fn event(
+        state: &mut Self,
+        _proxy: &ExtImageCopyCaptureFrameV1,
+        event: <ExtImageCopyCaptureFrameV1 as Proxy>::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            ext_image_copy_capture_frame_v1::Event::Ready => {
+                state.outcome = FrameOutcome::Ready;
+            }
+            ext_image_copy_capture_frame_v1::Event::Failed { reason } => {
+                if matches!(reason, WEnum::Value(FailureReason::Stopped)) {
+                    state.ext_stopped = true;
+                }
+                state.outcome = FrameOutcome::Failed;
+            }
+            _ => {}
+        }
+    }
+}
+
+enum PreviewProtocol {
+    Wlr(ZwlrScreencopyManagerV1),
+    Ext {
+        src_mgr: ExtOutputImageCaptureSourceManagerV1,
+        copy_mgr: ExtImageCopyCaptureManagerV1,
+    },
+}
+
 fn preview_loop(
     target_arc: Arc<Mutex<PreviewTarget>>,
     slot_arc: Arc<Mutex<SharedFrameSlot>>,
     stop_flag: Arc<AtomicBool>,
 ) -> Result<()> {
-    let conn = Connection::connect_to_env().context("Wayland connection unavailable for preview")?;
+    let Ok(conn) = Connection::connect_to_env() else {
+        if let Ok(mut s) = slot_arc.lock() {
+            s.protocol_unsupported = true;
+            s.error = Some("Live preview requires an active Wayland session.".into());
+        }
+        return Ok(());
+    };
     let (gm, mut queue) =
         registry_queue_init::<PreviewState>(&conn).context("Wayland registry init failed")?;
     let qh = queue.handle();
@@ -510,13 +685,41 @@ fn preview_loop(
     let shm: WlShm = gm
         .bind(&qh, 1..=WlShm::interface().version, ())
         .context("Compositor missing wl_shm")?;
-    let xdg_mgr: ZxdgOutputManagerV1 = gm
+    let xdg_mgr: Option<ZxdgOutputManagerV1> = gm
         .bind(&qh, 1..=ZxdgOutputManagerV1::interface().version, ())
-        .context("Compositor missing zxdg_output_manager_v1")?;
-    let screencopy_mgr: ZwlrScreencopyManagerV1 = gm
-        .bind(&qh, 1..=ZwlrScreencopyManagerV1::interface().version, ())
-        .context("Live preview requires zwlr-screencopy-unstable-v1")?;
-    let sc_ver = screencopy_mgr.version();
+        .ok();
+
+    let protocol = if let Ok(wlr) =
+        gm.bind::<ZwlrScreencopyManagerV1, _, _>(&qh, 1..=ZwlrScreencopyManagerV1::interface().version, ())
+    {
+        PreviewProtocol::Wlr(wlr)
+    } else if let (Ok(src_mgr), Ok(copy_mgr)) = (
+        gm.bind::<ExtOutputImageCaptureSourceManagerV1, _, _>(
+            &qh,
+            1..=ExtOutputImageCaptureSourceManagerV1::interface().version,
+            (),
+        ),
+        gm.bind::<ExtImageCopyCaptureManagerV1, _, _>(
+            &qh,
+            1..=ExtImageCopyCaptureManagerV1::interface().version,
+            (),
+        ),
+    ) {
+        PreviewProtocol::Ext { src_mgr, copy_mgr }
+    } else {
+        if let Ok(mut s) = slot_arc.lock() {
+            s.protocol_unsupported = true;
+            s.error = Some(
+                "Compositor does not expose wlr-screencopy or ext-image-copy-capture.".into(),
+            );
+        }
+        return Ok(());
+    };
+
+    let sc_ver = match &protocol {
+        PreviewProtocol::Wlr(m) => m.version(),
+        PreviewProtocol::Ext { .. } => 0,
+    };
 
     let registry = conn.display().get_registry(&qh, ());
     let mut state = PreviewState {
@@ -529,6 +732,12 @@ fn preview_loop(
         shm_buf: None,
         copy_queued: false,
         screencopy_version: sc_ver,
+        ext_size: None,
+        ext_format: None,
+        ext_pending_size: None,
+        ext_pending_format: None,
+        ext_ready: false,
+        ext_stopped: false,
     };
 
     let mut _xdg_holders = Vec::new();
@@ -537,7 +746,10 @@ fn preview_loop(
             let ver = g.version.min(WlOutput::interface().version);
             let wl_output: WlOutput = registry.bind(g.name, ver, &qh, ());
             let id = wl_output.id();
-            let xdg = xdg_mgr.get_xdg_output(&wl_output, &qh, id.clone());
+            if let Some(ref mgr) = xdg_mgr {
+                let xdg = mgr.get_xdg_output(&wl_output, &qh, id.clone());
+                _xdg_holders.push(xdg);
+            }
             state.outputs.insert(
                 id,
                 TrackedOutput {
@@ -551,12 +763,20 @@ fn preview_loop(
                     pixel_h: 0,
                 },
             );
-            _xdg_holders.push(xdg);
         }
     }
 
     queue.roundtrip(&mut state)?;
     queue.roundtrip(&mut state)?;
+
+    for (idx, out) in state.outputs.values_mut().enumerate() {
+        if out.name.is_none() {
+            out.name = Some(format!("Output-{}", idx + 1));
+        }
+    }
+
+    let mut ext_session: Option<(ObjectId, bool, ExtImageCaptureSourceV1, ExtImageCopyCaptureSessionV1)> =
+        None;
 
     while !stop_flag.load(Ordering::Relaxed) {
         let target = target_arc
@@ -565,6 +785,12 @@ fn preview_loop(
             .unwrap_or_default();
 
         if !target.enabled {
+            // Release ext capture session when paused so compositor drops capture state.
+            if let Some((_, _, old_src, old_sess)) = ext_session.take() {
+                old_sess.destroy();
+                old_src.destroy();
+                let _ = queue.flush();
+            }
             thread::sleep(Duration::from_millis(120));
             continue;
         }
@@ -581,13 +807,97 @@ fn preview_loop(
         state.outcome = FrameOutcome::Pending;
         state.copy_queued = false;
 
-        let overlay_cursor = i32::from(target.cap_cursor);
-        let frame = screencopy_mgr.capture_output(overlay_cursor, &output.wl_output, &qh, ());
+        match &protocol {
+            PreviewProtocol::Wlr(screencopy_mgr) => {
+                let overlay_cursor = i32::from(target.cap_cursor);
+                let frame =
+                    screencopy_mgr.capture_output(overlay_cursor, &output.wl_output, &qh, ());
 
-        while state.outcome == FrameOutcome::Pending && !stop_flag.load(Ordering::Relaxed) {
-            if queue.blocking_dispatch(&mut state).is_err() {
-                state.outcome = FrameOutcome::Failed;
-                break;
+                while state.outcome == FrameOutcome::Pending && !stop_flag.load(Ordering::Relaxed) {
+                    if queue.blocking_dispatch(&mut state).is_err() {
+                        state.outcome = FrameOutcome::Failed;
+                        break;
+                    }
+                }
+                frame.destroy();
+            }
+            PreviewProtocol::Ext { src_mgr, copy_mgr } => {
+                let out_id = output.wl_output.id();
+                let need_new = state.ext_stopped
+                    || ext_session
+                        .as_ref()
+                        .is_none_or(|(id, cur, _, _)| *id != out_id || *cur != target.cap_cursor);
+
+                if need_new {
+                    if let Some((_, _, old_src, old_sess)) = ext_session.take() {
+                        old_sess.destroy();
+                        old_src.destroy();
+                    }
+                    state.ext_size = None;
+                    state.ext_format = None;
+                    state.ext_pending_size = None;
+                    state.ext_pending_format = None;
+                    state.ext_ready = false;
+                    state.ext_stopped = false;
+                    let src = src_mgr.create_source(&output.wl_output, &qh, ());
+                    let opts = if target.cap_cursor {
+                        ExtOptions::PaintCursors
+                    } else {
+                        ExtOptions::empty()
+                    };
+                    let sess = copy_mgr.create_session(&src, opts, &qh, ());
+                    ext_session = Some((out_id, target.cap_cursor, src, sess));
+
+                    while !state.ext_ready && !state.ext_stopped && !stop_flag.load(Ordering::Relaxed)
+                    {
+                        if queue.blocking_dispatch(&mut state).is_err() {
+                            state.ext_stopped = true;
+                            break;
+                        }
+                    }
+                }
+
+                if let (Some((w, h)), Some(fmt), Some((_, _, _, sess))) =
+                    (state.ext_size, state.ext_format, ext_session.as_ref())
+                    && w > 0
+                    && h > 0
+                    && !state.ext_stopped
+                    && let Some(stride) = w.checked_mul(4)
+                {
+                    let spec = ShmSpec {
+                        format: fmt,
+                        width: w,
+                        height: h,
+                        stride,
+                    };
+                    let needs_realloc = state
+                        .shm_buf
+                        .as_ref()
+                        .map(|b| b.spec != spec)
+                        .unwrap_or(true);
+                    if needs_realloc {
+                        state.shm_buf = ReusableShmBuffer::new(&state.shm, &qh, spec).ok();
+                    }
+                    if let Some(buf) = &state.shm_buf {
+                        let frame = sess.create_frame(&qh, ());
+                        frame.attach_buffer(&buf.buffer);
+                        frame.damage_buffer(0, 0, w as i32, h as i32);
+                        frame.capture();
+                        while state.outcome == FrameOutcome::Pending
+                            && !stop_flag.load(Ordering::Relaxed)
+                        {
+                            if queue.blocking_dispatch(&mut state).is_err() {
+                                state.outcome = FrameOutcome::Failed;
+                                break;
+                            }
+                        }
+                        frame.destroy();
+                    } else {
+                        state.outcome = FrameOutcome::Failed;
+                    }
+                } else {
+                    state.outcome = FrameOutcome::Failed;
+                }
             }
         }
 
@@ -616,10 +926,10 @@ fn preview_loop(
                 slot.bgra = bgra;
                 slot.source_label = plan.source_label;
                 slot.error = None;
+                slot.protocol_unsupported = false;
             }
         }
 
-        frame.destroy();
         let _ = queue.flush();
 
         if state.outcome == FrameOutcome::Failed {
@@ -634,6 +944,11 @@ fn preview_loop(
         }
     }
 
+    if let Some((_, _, src, sess)) = ext_session {
+        sess.destroy();
+        src.destroy();
+    }
+
     Ok(())
 }
 
@@ -644,7 +959,7 @@ fn select_output(
 ) -> Option<TrackedOutput> {
     let mut list: Vec<&TrackedOutput> = outputs
         .values()
-        .filter(|o| o.name.is_some() && o.logical_w > 0 && o.logical_h > 0)
+        .filter(|o| o.logical_w > 0 && o.logical_h > 0)
         .collect();
     list.sort_by(|a, b| a.x.cmp(&b.x).then(a.name.cmp(&b.name)));
 
@@ -916,5 +1231,18 @@ mod tests {
         let bytes = word.to_le_bytes();
         let (b, g, r) = decode_pixel_bgr(&bytes, 0, ShmFormat::Xrgb2101010);
         assert_eq!((b, g, r), (0, 128, 255));
+    }
+
+    #[test]
+    fn prefer_shm_format_ranks_8bit_above_10bit_and_skips_unsupported() {
+        let mut chosen = None;
+        chosen = prefer_shm_format(chosen, ShmFormat::Nv12);
+        assert_eq!(chosen, None);
+        chosen = prefer_shm_format(chosen, ShmFormat::Xrgb2101010);
+        assert_eq!(chosen, Some(ShmFormat::Xrgb2101010));
+        chosen = prefer_shm_format(chosen, ShmFormat::Xrgb8888);
+        assert_eq!(chosen, Some(ShmFormat::Xrgb8888));
+        chosen = prefer_shm_format(chosen, ShmFormat::Xbgr8888);
+        assert_eq!(chosen, Some(ShmFormat::Xrgb8888));
     }
 }

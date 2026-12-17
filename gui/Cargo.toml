@@ -17,7 +17,7 @@ chrono = "0.4"
 dirs = "6"
 nix = { version = "0.32", default-features = false, features = ["signal", "process"] }
 wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 smallvec = "1"

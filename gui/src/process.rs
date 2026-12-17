@@ -303,11 +303,28 @@ pub fn send_desktop_notification(title: &str, body: &str) {
 }
 
 pub fn open_with_xdg(path: &str) {
-    let _ = Command::new("xdg-open")
-        .arg(path)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let target = path.to_string();
+    // Run on a helper thread so child processes are reaped and quick launcher failures fall back.
+    thread::spawn(move || {
+        let candidates: &[(&str, &[&str])] = &[
+            ("xdg-open", &[target.as_str()]),
+            ("gio", &["open", target.as_str()]),
+            ("kioclient", &["exec", target.as_str()]),
+            ("kioclient5", &["exec", target.as_str()]),
+        ];
+        for (bin, args) in candidates {
+            let started = Instant::now();
+            match Command::new(bin)
+                .args(*args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+            {
+                Ok(status) if status.success() || started.elapsed().as_millis() >= 1500 => return,
+                _ => continue,
+            }
+        }
+    });
 }
 
 pub struct ProcessController {

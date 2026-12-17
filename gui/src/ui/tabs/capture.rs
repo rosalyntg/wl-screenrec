@@ -326,12 +326,44 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
         );
     }
 
+    let session_label = if view.probe.is_wayland {
+        format!("{} (Wayland)", view.probe.desktop_env)
+    } else {
+        format!("{} (X11)", view.probe.desktop_env)
+    };
+    let proto_pills = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
+        .child(proto_status_pill(
+            t,
+            "wlr-screencopy",
+            view.probe.has_wlr_screencopy,
+        ))
+        .child(proto_status_pill(
+            t,
+            "ext-image-copy-capture",
+            view.probe.has_ext_image_copy,
+        ))
+        .child(proto_status_pill(
+            t,
+            "linux-dmabuf",
+            view.probe.has_linux_dmabuf,
+        ));
+
     let behavior_card = widgets::m3_card(
         t,
         "Capture Pipeline",
         Some("Wayland protocol options"),
         Some(Icon::Cursor),
     )
+    .child(widgets::setting_row(
+        t,
+        "Compositor Protocols",
+        session_label,
+        proto_pills,
+    ))
     .child(widgets::setting_row(
         t,
         "Capture Cursor",
@@ -375,6 +407,43 @@ pub fn render_capture_tab(view: &StudioView, cx: &mut Context<StudioView>) -> im
         .gap(t.gap(14.0))
         .child(source_card)
         .child(behavior_card)
+}
+
+fn proto_status_pill(t: crate::theme::OledM3, name: &'static str, supported: bool) -> impl IntoElement {
+    div()
+        .px(px(9.0))
+        .py(px(4.0))
+        .rounded_full()
+        .bg(if supported {
+            t.green_container
+        } else {
+            t.surface_low
+        })
+        .border_1()
+        .border_color(if supported {
+            t.green
+        } else {
+            t.outline_subtle
+        })
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .child(widgets::status_dot(if supported {
+            t.green
+        } else {
+            t.on_surface_muted
+        }))
+        .child(
+            div()
+                .text_xs()
+                .font_family(FONT_MONO)
+                .text_color(if supported {
+                    t.on_green_container
+                } else {
+                    t.on_surface_muted
+                })
+                .child(name),
+        )
 }
 
 fn coord_field(
