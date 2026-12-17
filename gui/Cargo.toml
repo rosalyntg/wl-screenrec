@@ -1,0 +1,18 @@
+[package]
+name = "wl-screenrec-gui"
+version = "0.1.0"
+edition = "2024"
+description = "Native GPUI studio frontend for wl-screenrec"
+license-file = "../LICENSE"
+
+[dependencies]
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+chrono = "0.4"
+dirs = "6"
+nix = { version = "0.32", default-features = false, features = ["signal", "process"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }

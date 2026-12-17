@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "gui"]
+resolver = "2"
+
 [package]
 name = "wl-screenrec"
 description = "High performance screen/audio recorder for wlroots"
