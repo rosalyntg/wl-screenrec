@@ -1,31 +1,49 @@
-name: Rust
+name: CI
 
 on:
   push:
-    branches: [ "main" ]
+    branches: ["main"]
   pull_request:
-    branches: [ "main" ]
+    branches: ["main"]
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-
+  build-and-test:
+    name: Build & Test (CLI + GPUI GUI)
     runs-on: ubuntu-latest
     container:
       image: archlinux:latest
     steps:
-    - name: Install system deps
-      run: pacman  --noconfirm -Syu ffmpeg rustup gcc clang pkgconf vulkan-headers
-    - name: Install rust
-      run: rustup install stable
-    - uses: actions/checkout@v4
-    - name: Build (Default)
-      run: cargo build --verbose --locked
-    - name: Build (All Features)
-      run: cargo build --verbose --locked --all-features
-    - name: Format
-      run: cargo fmt --check
-    #- name: Run tests
-    #  run: cargo test --verbose
+      - name: Install system dependencies
+        run: |
+          pacman --noconfirm -Syu \
+            git ffmpeg libdrm rustup gcc clang pkgconf vulkan-headers \
+            libxkbcommon libxkbcommon-x11 libxcb wayland fontconfig
+
+      - name: Install Rust stable
+        run: |
+          rustup install stable
+          rustup default stable
+          rustup component add rustfmt clippy
+
+      - uses: actions/checkout@v4
+
+      - name: Build CLI (default features)
+        run: cargo build --verbose --locked -p wl-screenrec
+
+      - name: Build CLI (all features)
+        run: cargo build --verbose --locked -p wl-screenrec --all-features
+
+      - name: Lint GUI with clippy
+        run: cargo clippy --locked -p wl-screenrec-gui --all-targets -- -D warnings
+
+      - name: Test GUI unit & contrast suite
+        run: cargo test --verbose --locked -p wl-screenrec-gui
+
+      - name: Build GUI (release)
+        run: cargo build --release --locked -p wl-screenrec-gui
+
+      - name: Check CLI formatting
+        run: cargo fmt -p wl-screenrec -- --check

@@ -1,5 +1,17 @@
-/.vscode
+# Build outputs
 /target
-/.vscode
+/gui/target
+
+# Recorded media outputs
 *.avi
 *.mp4
+*.mkv
+*.webm
+*.mov
+
+# Editor & OS files
+/.vscode
+/.idea
+*.swp
+*~
+.DS_Store

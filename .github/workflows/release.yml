@@ -1,0 +1,394 @@
+name: Release Multi-Distro Packages
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Package version override (leave empty to use gui/Cargo.toml version)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  resolve-version:
+    name: Resolve Package Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            VER="${{ github.event.inputs.version }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF#refs/tags/v}"
+          else
+            VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' gui/Cargo.toml | head -n1)"
+          fi
+          VER="${VER#v}"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "Resolved package version: ${VER}"
+
+  package-arch:
+    name: Arch Linux (.pkg.tar.zst)
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Install build dependencies
+        run: |
+          pacman --noconfirm -Syu \
+            base-devel git ffmpeg libdrm rustup gcc clang pkgconf vulkan-headers \
+            libxkbcommon libxkbcommon-x11 libxcb wayland fontconfig
+
+      - name: Install Rust stable
+        run: rustup install stable && rustup default stable
+
+      - uses: actions/checkout@v4
+
+      - name: Build & test workspace
+        run: |
+          cargo test --locked -p wl-screenrec-gui
+          cargo build --release --locked --workspace
+
+      - name: Build Arch .pkg.tar.zst package
+        env:
+          PKG_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          useradd -m builder
+          mkdir -p /tmp/archpkg/src-stage/target/release /tmp/archpkg/src-stage/gui dist
+          cp target/release/wl-screenrec target/release/wl-screenrec-gui /tmp/archpkg/src-stage/target/release/
+          cp -r gui/assets /tmp/archpkg/src-stage/gui/assets
+          cp LICENSE /tmp/archpkg/src-stage/LICENSE
+          cp packaging/arch/PKGBUILD /tmp/archpkg/PKGBUILD
+          sed -i "s/^pkgver=.*/pkgver=${PKG_VERSION//-/_}/" /tmp/archpkg/PKGBUILD
+          chown -R builder:builder /tmp/archpkg
+          su - builder -c "cd /tmp/archpkg && PKGEXT='.pkg.tar.zst' WL_SCREENREC_SRC=/tmp/archpkg/src-stage WL_SCREENREC_PREBUILT=1 makepkg --noconfirm --nodeps"
+          cp /tmp/archpkg/*.pkg.tar.zst dist/
+          ls -lh dist/
+          for pkg in dist/*.pkg.tar.zst; do
+            echo "=== Contents of $pkg ==="
+            tar --zstd -tf "$pkg"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-arch
+          path: dist/*.pkg.tar.zst
+
+  package-deb:
+    name: ${{ matrix.label }} (.deb)
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: debian-trixie
+            label: Debian Trixie
+            image: debian:trixie
+          - distro: ubuntu-24.04
+            label: Ubuntu 24.04 LTS
+            image: ubuntu:24.04
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential curl ca-certificates git pkg-config clang libclang-dev \
+            libavutil-dev libavformat-dev libavcodec-dev libavfilter-dev libavdevice-dev libswscale-dev \
+            libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-render0-dev libxcb-xfixes0-dev \
+            libwayland-dev libfontconfig1-dev libfreetype-dev libvulkan-dev dpkg-dev
+
+      - name: Install Rust stable
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustc" --version
+
+      - uses: actions/checkout@v4
+
+      - name: Build & test workspace
+        run: |
+          cargo test --locked -p wl-screenrec-gui
+          cargo build --release --locked --workspace
+
+      - name: Build .deb package
+        env:
+          PKG_VERSION: ${{ needs.resolve-version.outputs.version }}
+          DISTRO_TAG: ${{ matrix.distro }}
+        run: |
+          chmod +x packaging/deb/build-deb.sh
+          ./packaging/deb/build-deb.sh "${PKG_VERSION}" "${DISTRO_TAG}" dist
+          for pkg in dist/*.deb; do
+            dpkg-deb --info "$pkg"
+            dpkg-deb --contents "$pkg"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-deb-${{ matrix.distro }}
+          path: dist/*.deb
+
+  package-rpm-fedora:
+    name: Fedora (.rpm)
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    steps:
+      - name: Install build dependencies
+        run: |
+          dnf install -y \
+            gcc gcc-c++ clang clang-devel pkgconf-pkg-config rpm-build git \
+            tar gzip findutils binutils file elfutils \
+            ffmpeg-free-devel libdrm-devel libxkbcommon-devel libxkbcommon-x11-devel \
+            libxcb-devel wayland-devel fontconfig-devel freetype-devel \
+            vulkan-headers vulkan-loader-devel
+
+      - name: Install Rust stable
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustc" --version
+
+      - uses: actions/checkout@v4
+
+      - name: Build & test workspace
+        run: |
+          cargo test --locked -p wl-screenrec-gui
+          cargo build --release --locked --workspace
+
+      - name: Build Fedora .rpm package
+        env:
+          PKG_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          RPM_VERSION="${PKG_VERSION//-/\~}"
+          RPM_TOP="$HOME/rpmbuild"
+          mkdir -p "$RPM_TOP/BUILD" "$RPM_TOP/BUILDROOT" "$RPM_TOP/RPMS" "$RPM_TOP/SOURCES" "$RPM_TOP/SPECS" "$RPM_TOP/SRPMS" dist
+          cp target/release/wl-screenrec target/release/wl-screenrec-gui "$RPM_TOP/SOURCES/"
+          cp gui/assets/wl-screenrec-gui.desktop gui/assets/wl-screenrec-gui.png LICENSE "$RPM_TOP/SOURCES/"
+          cp gui/assets/hicolor/128x128/apps/wl-screenrec-gui.png "$RPM_TOP/SOURCES/icon-128.png"
+          cp gui/assets/hicolor/256x256/apps/wl-screenrec-gui.png "$RPM_TOP/SOURCES/icon-256.png"
+          cp gui/assets/hicolor/512x512/apps/wl-screenrec-gui.png "$RPM_TOP/SOURCES/icon-512.png"
+          target/release/wl-screenrec --generate-completions bash > "$RPM_TOP/SOURCES/wl-screenrec.bash"
+          target/release/wl-screenrec --generate-completions zsh > "$RPM_TOP/SOURCES/_wl-screenrec"
+          target/release/wl-screenrec --generate-completions fish > "$RPM_TOP/SOURCES/wl-screenrec.fish"
+          cp packaging/rpm/wl-screenrec.spec "$RPM_TOP/SPECS/"
+          rpmbuild -bb --define "_topdir ${RPM_TOP}" --define "_pkg_version ${RPM_VERSION}" "$RPM_TOP/SPECS/wl-screenrec.spec"
+          for f in "$RPM_TOP"/RPMS/*/*.rpm; do
+            base="$(basename "$f" .rpm)"
+            cp "$f" "dist/${base}.fedora.rpm"
+          done
+          for pkg in dist/*.rpm; do
+            rpm -qip "$pkg"
+            rpm -qlp "$pkg"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-rpm-fedora
+          path: dist/*.rpm
+
+  package-rpm-opensuse:
+    name: openSUSE Tumbleweed (.rpm)
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    container:
+      image: opensuse/tumbleweed
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    steps:
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          zypper --non-interactive --gpg-auto-import-keys refresh
+          zypper --non-interactive install --auto-agree-with-licenses -y \
+            gcc gcc-c++ clang clang-devel pkg-config rpm-build git curl \
+            ca-certificates ca-certificates-mozilla file \
+            tar gzip findutils which binutils \
+            'pkgconfig(libavcodec)' 'pkgconfig(libavformat)' 'pkgconfig(libavutil)' \
+            'pkgconfig(libavfilter)' 'pkgconfig(libavdevice)' 'pkgconfig(libswscale)' \
+            libdrm-devel libxkbcommon-devel libxkbcommon-x11-devel \
+            libxcb-devel wayland-devel fontconfig-devel freetype2-devel \
+            vulkan-headers vulkan-devel
+          git --version
+          tar --version
+          rpmbuild --version
+          pkg-config --modversion libavcodec libavformat libavutil libavfilter libavdevice libswscale
+
+      - name: Install Rust stable
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+          sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain stable
+          rm -f /tmp/rustup-init.sh
+          {
+            echo "$HOME/.cargo/bin"
+            echo "/usr/local/sbin"
+            echo "/usr/local/bin"
+            echo "/usr/sbin"
+            echo "/usr/bin"
+            echo "/sbin"
+            echo "/bin"
+          } >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustc" --version
+          "$HOME/.cargo/bin/cargo" --version
+
+      - uses: actions/checkout@v4
+
+      - name: Build & test workspace
+        run: |
+          set -euo pipefail
+          cargo test --locked -p wl-screenrec-gui
+          cargo build --release --locked --workspace
+
+      - name: Build openSUSE .rpm package
+        env:
+          PKG_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          RPM_VERSION="${PKG_VERSION//-/\~}"
+          RPM_TOP="$HOME/rpmbuild"
+          mkdir -p "$RPM_TOP/BUILD" "$RPM_TOP/BUILDROOT" "$RPM_TOP/RPMS" "$RPM_TOP/SOURCES" "$RPM_TOP/SPECS" "$RPM_TOP/SRPMS" dist
+          cp target/release/wl-screenrec target/release/wl-screenrec-gui "$RPM_TOP/SOURCES/"
+          cp gui/assets/wl-screenrec-gui.desktop gui/assets/wl-screenrec-gui.png LICENSE "$RPM_TOP/SOURCES/"
+          cp gui/assets/hicolor/128x128/apps/wl-screenrec-gui.png "$RPM_TOP/SOURCES/icon-128.png"
+          cp gui/assets/hicolor/256x256/apps/wl-screenrec-gui.png "$RPM_TOP/SOURCES/icon-256.png"
+          cp gui/assets/hicolor/512x512/apps/wl-screenrec-gui.png "$RPM_TOP/SOURCES/icon-512.png"
+          target/release/wl-screenrec --generate-completions bash > "$RPM_TOP/SOURCES/wl-screenrec.bash"
+          target/release/wl-screenrec --generate-completions zsh > "$RPM_TOP/SOURCES/_wl-screenrec"
+          target/release/wl-screenrec --generate-completions fish > "$RPM_TOP/SOURCES/wl-screenrec.fish"
+          cp packaging/rpm/wl-screenrec.spec "$RPM_TOP/SPECS/"
+          rpmbuild -bb --define "_topdir ${RPM_TOP}" --define "_pkg_version ${RPM_VERSION}" "$RPM_TOP/SPECS/wl-screenrec.spec"
+          for f in "$RPM_TOP"/RPMS/*/*.rpm; do
+            base="$(basename "$f" .rpm)"
+            cp "$f" "dist/${base}.opensuse-tumbleweed.rpm"
+          done
+          ls -lh dist/*.opensuse-tumbleweed.rpm
+          for pkg in dist/*.rpm; do
+            rpm -qip "$pkg"
+            rpm -qlp "$pkg"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-rpm-opensuse
+          path: dist/*.rpm
+
+  package-tarball:
+    name: Generic Linux Tarball (.tar.gz)
+    needs: resolve-version
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang libclang-dev pkg-config \
+            libavutil-dev libavformat-dev libavcodec-dev libavfilter-dev libavdevice-dev libswscale-dev \
+            libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxcb-xkb-dev libxcb-shape0-dev libxcb-render0-dev libxcb-xfixes0-dev \
+            libwayland-dev libfontconfig1-dev libfreetype-dev libvulkan-dev
+
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        run: rustup toolchain install stable && rustup default stable
+
+      - name: Build & test workspace
+        run: |
+          cargo test --locked -p wl-screenrec-gui
+          cargo build --release --locked --workspace
+
+      - name: Assemble portable Linux release tarball
+        env:
+          PKG_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          BUNDLE="wl-screenrec-${PKG_VERSION}-linux-x86_64"
+          mkdir -p \
+            "stage/$BUNDLE/bin" \
+            "stage/$BUNDLE/share/applications" \
+            "stage/$BUNDLE/share/wl-screenrec-gui" \
+            "stage/$BUNDLE/share/icons/hicolor/128x128/apps" \
+            "stage/$BUNDLE/share/icons/hicolor/256x256/apps" \
+            "stage/$BUNDLE/share/icons/hicolor/512x512/apps" \
+            "stage/$BUNDLE/completions" \
+            dist
+
+          install -m755 target/release/wl-screenrec "stage/$BUNDLE/bin/"
+          install -m755 target/release/wl-screenrec-gui "stage/$BUNDLE/bin/"
+          install -m755 packaging/install.sh "stage/$BUNDLE/install.sh"
+          install -m644 LICENSE "stage/$BUNDLE/LICENSE"
+          install -m644 gui/assets/wl-screenrec-gui.desktop "stage/$BUNDLE/share/applications/"
+          install -m644 gui/assets/wl-screenrec-gui.png "stage/$BUNDLE/share/wl-screenrec-gui/"
+          for size in 128 256 512; do
+            install -m644 "gui/assets/hicolor/${size}x${size}/apps/wl-screenrec-gui.png" \
+              "stage/$BUNDLE/share/icons/hicolor/${size}x${size}/apps/"
+          done
+          target/release/wl-screenrec --generate-completions bash > "stage/$BUNDLE/completions/wl-screenrec.bash"
+          target/release/wl-screenrec --generate-completions zsh > "stage/$BUNDLE/completions/_wl-screenrec"
+          target/release/wl-screenrec --generate-completions fish > "stage/$BUNDLE/completions/wl-screenrec.fish"
+
+          tar -C stage -czf "dist/${BUNDLE}.tar.gz" "$BUNDLE"
+          tar -tzf "dist/${BUNDLE}.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-tarball
+          path: dist/*.tar.gz
+
+  release:
+    name: Checksums & GitHub Release
+    needs:
+      - resolve-version
+      - package-arch
+      - package-deb
+      - package-rpm-fedora
+      - package-rpm-opensuse
+      - package-tarball
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify all distro packages & generate SHA256SUMS
+        run: |
+          cd release-assets
+          ls -lh
+          ls *.pkg.tar.zst *_debian-trixie.deb *_ubuntu-24.04.deb *.fedora.rpm *.opensuse-tumbleweed.rpm *-linux-x86_64.tar.gz
+          sha256sum *.pkg.tar.zst *.deb *.rpm *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wl-screenrec-release-${{ needs.resolve-version.outputs.version }}
+          path: release-assets/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: WL ScreenRec v${{ needs.resolve-version.outputs.version }}
+          generate_release_notes: true
+          files: release-assets/*

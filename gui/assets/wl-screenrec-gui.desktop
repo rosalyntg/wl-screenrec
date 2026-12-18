@@ -1,0 +1,26 @@
+[Desktop Entry]
+Type=Application
+Name=WL ScreenRec
+GenericName=Wayland Screen Recorder
+Comment=Hardware-accelerated Wayland screen recorder
+Exec=wl-screenrec-gui
+Icon=wl-screenrec-gui
+Terminal=false
+SingleMainWindow=true
+Categories=AudioVideo;Video;Recorder;
+Keywords=screen;recorder;wayland;capture;video;replay;
+StartupWMClass=wl-screenrec-gui
+StartupNotify=true
+Actions=ToggleRecord;SaveReplay;OpenFolder;
+
+[Desktop Action ToggleRecord]
+Name=Start / Stop Recording
+Exec=wl-screenrec-gui --toggle-record
+
+[Desktop Action SaveReplay]
+Name=Save Instant Replay
+Exec=wl-screenrec-gui --save-replay
+
+[Desktop Action OpenFolder]
+Name=Open Recordings Folder
+Exec=wl-screenrec-gui --open-folder
