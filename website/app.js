@@ -13,6 +13,7 @@
   function setDrawerOpen(open) {
     if (!mobileBtn || !mobileDrawer) return;
     mobileBtn.setAttribute("aria-expanded", String(open));
+    mobileBtn.textContent = open ? "Close" : "Menu";
     mobileDrawer.hidden = !open;
   }
 
@@ -233,6 +234,9 @@
         if (selected && distroDetail) {
           distroDetail.setAttribute("aria-labelledby", btn.id);
         }
+      }
+      if (selected && window.matchMedia("(max-width: 640px)").matches) {
+        row.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
       }
     });
 
@@ -518,6 +522,28 @@
   const benchSplit = document.getElementById("bench-meters");
   const revealNodes = Array.from(document.querySelectorAll(".reveal"));
 
+  function revealForHash(hash) {
+    if (!hash || !hash.startsWith("#")) return;
+    const target = document.querySelector(hash);
+    if (!target) return;
+    if (target.classList.contains("reveal")) target.classList.add("is-shown");
+    target.querySelectorAll(".reveal").forEach((el) => el.classList.add("is-shown"));
+    if (target.id === "benchmarks" && benchSplit) {
+      benchSplit.classList.add("is-visible");
+    }
+  }
+
+  document.querySelectorAll('a[href^="#"]').forEach((link) => {
+    link.addEventListener("click", () => {
+      const href = link.getAttribute("href");
+      if (href) revealForHash(href);
+    });
+  });
+
+  if (window.location.hash) {
+    revealForHash(window.location.hash);
+  }
+
   if (!reducedMotion.matches && "IntersectionObserver" in window) {
     const revObs = new IntersectionObserver(
       (entries, obs) => {
@@ -528,7 +554,7 @@
           }
         }
       },
-      { threshold: 0.12 }
+      { threshold: 0.01, rootMargin: "100px 0px" }
     );
     revealNodes.forEach((n) => revObs.observe(n));
 
@@ -542,7 +568,7 @@
             }
           }
         },
-        { threshold: 0.2 }
+        { threshold: 0.05, rootMargin: "60px 0px" }
       );
       benchObs.observe(benchSplit);
     }
