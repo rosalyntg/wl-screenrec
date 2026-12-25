@@ -557,6 +557,38 @@ struct DmabufFormat {
     modifiers: Vec<DrmModifier>,
 }
 
+fn negotiate_format_impl(
+    width: i32,
+    height: i32,
+    capture_formats: &[DmabufPotentialFormat],
+    require_linear: bool,
+) -> anyhow::Result<DmabufFormat> {
+    for preferred_format in [
+        DrmFourcc::Xrgb8888,
+        DrmFourcc::Xbgr8888,
+        DrmFourcc::Xrgb2101010,
+        DrmFourcc::Argb8888,
+    ] {
+        let find = capture_formats.iter().find(|p| {
+            p.fourcc == preferred_format
+                && (!require_linear || p.modifiers.contains(&DrmModifier::LINEAR))
+        });
+
+        if let Some(find) = find {
+            return Ok(DmabufFormat {
+                width,
+                height,
+                fourcc: find.fourcc,
+                modifiers: find.modifiers.clone(),
+            });
+        }
+    }
+    bail!(
+        "failed to select a viable capture format. This is probably a bug. Availabe capture formats are {:?}",
+        capture_formats
+    )
+}
+
 #[link(name = "drm")]
 unsafe extern "C" {
     pub fn drmGetFormatModifierVendor(modifier: u64) -> *mut libc::c_char;
@@ -883,6 +915,10 @@ impl<S: CaptureSource> Dispatch<WlRegistry, ()> for State<S> {
 fn dmabuf_to_av(dmabuf: DrmFourcc) -> Pixel {
     match dmabuf {
         DrmFourcc::Xrgb8888 => Pixel::BGRZ,
+        // ARGB8888 (little-endian BGRA) shares the byte layout with BGR0
+        // except that the ignored high byte carries alpha; import as BGRA
+        // so the DRM format matches.
+        DrmFourcc::Argb8888 => Pixel::BGRA,
         DrmFourcc::Xrgb2101010 => Pixel::X2RGB10LE,
         f => unimplemented!("fourcc {f:?}"),
     }
@@ -1471,37 +1507,6 @@ impl<S: CaptureSource + 'static> State<S> {
             );
             Path::new("/dev/dri/renderD128")
         };
-
-        fn negotiate_format_impl(
-            width: i32,
-            height: i32,
-            capture_formats: &[DmabufPotentialFormat],
-            require_linear: bool,
-        ) -> anyhow::Result<DmabufFormat> {
-            for preferred_format in [
-                DrmFourcc::Xrgb8888,
-                DrmFourcc::Xbgr8888,
-                DrmFourcc::Xrgb2101010,
-            ] {
-                let find = capture_formats.iter().find(|p| {
-                    p.fourcc == preferred_format
-                        && (!require_linear || p.modifiers.contains(&DrmModifier::LINEAR))
-                });
-
-                if let Some(find) = find {
-                    return Ok(DmabufFormat {
-                        width,
-                        height,
-                        fourcc: find.fourcc,
-                        modifiers: find.modifiers.clone(),
-                    });
-                }
-            }
-            bail!(
-                "failed to select a viable capture format. This is probably a bug. Availabe capture formats are {:?}",
-                capture_formats
-            )
-        }
 
         let selected_format =
             match negotiate_format_impl(w as i32, h as i32, capture_formats, !self.args.vulkan) {
@@ -2446,4 +2451,58 @@ fn execute<S: CaptureSource + 'static>(args: Args, conn: Connection) {
     }
 
     exit(exit_code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn format(fourcc: DrmFourcc, modifiers: &[DrmModifier]) -> DmabufPotentialFormat {
+        DmabufPotentialFormat {
+            fourcc,
+            modifiers: modifiers.to_vec(),
+        }
+    }
+
+    #[test]
+    fn negotiates_argb8888_when_only_argb8888_is_offered() {
+        let formats = [format(DrmFourcc::Argb8888, &[DrmModifier::LINEAR])];
+        let selected = negotiate_format_impl(1920, 1080, &formats, true).unwrap();
+        assert_eq!(
+            selected,
+            DmabufFormat {
+                width: 1920,
+                height: 1080,
+                fourcc: DrmFourcc::Argb8888,
+                modifiers: vec![DrmModifier::LINEAR],
+            }
+        );
+    }
+
+    #[test]
+    fn prefers_opaque_formats_over_argb8888() {
+        let formats = [
+            format(DrmFourcc::Argb8888, &[DrmModifier::LINEAR]),
+            format(DrmFourcc::Xrgb8888, &[DrmModifier::LINEAR]),
+        ];
+        let selected = negotiate_format_impl(1920, 1080, &formats, true).unwrap();
+        assert_eq!(selected.fourcc, DrmFourcc::Xrgb8888);
+    }
+
+    #[test]
+    fn skips_non_linear_formats_when_linear_is_required() {
+        let tiled = DrmModifier(0x0100_0000_0000_0001);
+        let formats = [
+            format(DrmFourcc::Xrgb8888, &[tiled]),
+            format(DrmFourcc::Argb8888, &[tiled, DrmModifier::LINEAR]),
+        ];
+        let selected = negotiate_format_impl(1920, 1080, &formats, true).unwrap();
+        assert_eq!(selected.fourcc, DrmFourcc::Argb8888);
+        assert!(negotiate_format_impl(1920, 1080, &formats[..1], true).is_err());
+    }
+
+    #[test]
+    fn dmabuf_to_av_supports_argb8888() {
+        assert_eq!(dmabuf_to_av(DrmFourcc::Argb8888), Pixel::BGRA);
+    }
 }
