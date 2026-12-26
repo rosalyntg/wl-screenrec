@@ -915,6 +915,9 @@ impl<S: CaptureSource> Dispatch<WlRegistry, ()> for State<S> {
 fn dmabuf_to_av(dmabuf: DrmFourcc) -> Pixel {
     match dmabuf {
         DrmFourcc::Xrgb8888 => Pixel::BGRZ,
+        // XBGR8888 is the RGB-byte-order counterpart of XRGB8888 with the
+        // ignored high byte unused; import as RGB0 so the DRM format matches.
+        DrmFourcc::Xbgr8888 => Pixel::RGBZ,
         // ARGB8888 (little-endian BGRA) shares the byte layout with BGR0
         // except that the ignored high byte carries alpha; import as BGRA
         // so the DRM format matches.
@@ -2504,5 +2507,10 @@ mod tests {
     #[test]
     fn dmabuf_to_av_supports_argb8888() {
         assert_eq!(dmabuf_to_av(DrmFourcc::Argb8888), Pixel::BGRA);
+    }
+
+    #[test]
+    fn dmabuf_to_av_supports_xbgr8888() {
+        assert_eq!(dmabuf_to_av(DrmFourcc::Xbgr8888), Pixel::RGBZ);
     }
 }
